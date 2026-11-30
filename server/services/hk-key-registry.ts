@@ -8,12 +8,10 @@ import {
   hasClassicKey,
   isLostKeyListed,
   isLostKeyVisible,
+  unreturnedKeysOnDay,
   keyHandoverStatus,
   keyRegistryExceptionClientIds,
   logisticCodeKeys,
-  staleUnreturnedHandovers,
-  type KeyDayPresence,
-  type KeyHandoverIdentity,
   type KeyHandoverStatus,
   type KeyPriorAlert,
   type KeyRegistryApartment,
@@ -789,98 +787,39 @@ export async function loadLostKeys(now = new Date()): Promise<LostKeysPayload> {
 }
 
 export async function loadUnreturnedKeys(now = new Date()): Promise<LostKeysPayload> {
-  await reconcileStaleUnreturnedKeys(now);
-  return loadOutstandingKeys("unreturned", now);
-}
-
-function timelineKeyPresence(timeline: any): KeyDayPresence {
-  const taskIds = new Set<number>();
-  const codes = new Set<string>();
-  for (const entry of timeline?.cleaners_assignments ?? []) {
-    for (const task of entry?.tasks ?? []) {
-      const taskId = Number(task?.task_id);
-      const logisticCode = asText(task?.logistic_code);
-      if (!Number.isInteger(taskId) || taskId <= 0 || !logisticCode) continue;
-      taskIds.add(taskId);
-      for (const key of logisticCodeKeys(logisticCode)) codes.add(key);
-    }
+  const payload = await loadOutstandingKeys("unreturned", now);
+  const byDate = new Map<string, LostKeyRow[]>();
+  for (const key of payload.keys) {
+    const rows = byDate.get(key.workDate) ?? [];
+    rows.push(key);
+    byDate.set(key.workDate, rows);
   }
-  return { taskIds, codes };
-}
-
-/** Chiude le righe non restituite rimaste aperte dopo una restituzione o un cambio di task. */
-async function reconcileStaleUnreturnedKeys(now = new Date()): Promise<number> {
-  await ensureHkKeyHandoverTable();
-  const today = calendarDateInRome(now);
-  const open = await query(
-    `
-      SELECT to_char(work_date, 'YYYY-MM-DD') AS work_date, task_id, logistic_code
-      FROM hk_key_handovers
-      WHERE delivered = TRUE AND returned = FALSE AND lost = FALSE
-        AND work_date <= $1::date
-    `,
-    [today]
-  );
-  const outstanding: KeyHandoverIdentity[] = open.rows.flatMap((row) => {
-    const workDate = asWorkDate(row.work_date);
-    const taskId = Number(row.task_id);
-    const logisticCode = asText(row.logistic_code);
-    if (!workDate || !Number.isInteger(taskId) || taskId <= 0 || !logisticCode) return [];
-    return [{ workDate, taskId, logisticCode }];
-  });
-  if (outstanding.length === 0) return 0;
-
-  const codes = [...new Set(outstanding.flatMap((row) => logisticCodeKeys(row.logisticCode)))];
-  const returnedRows = await query(
-    `
-      SELECT to_char(work_date, 'YYYY-MM-DD') AS work_date, task_id, logistic_code
-      FROM hk_key_handovers
-      WHERE returned = TRUE AND lost = FALSE
-        AND work_date <= $1::date
-        AND (
-          logistic_code = ANY($2::text[])
-          OR ltrim(logistic_code, '0') = ANY($2::text[])
-        )
-    `,
-    [today, codes]
-  );
-  const returned: KeyHandoverIdentity[] = returnedRows.rows.flatMap((row) => {
-    const workDate = asWorkDate(row.work_date);
-    const taskId = Number(row.task_id);
-    const logisticCode = asText(row.logistic_code);
-    if (!workDate || !Number.isInteger(taskId) || taskId <= 0 || !logisticCode) return [];
-    return [{ workDate, taskId, logisticCode }];
-  });
-
-  const dayByDate = new Map<string, KeyDayPresence | null>();
-  for (const workDate of new Set(outstanding.map((row) => row.workDate))) {
+  const keys: LostKeyRow[] = [];
+  for (const [workDate, rows] of byDate) {
+    let taskIds: Set<number> | null = null;
     try {
       const timeline = await loadTimeline(workDate, "housekeeping");
-      dayByDate.set(workDate, timeline ? timelineKeyPresence(timeline) : null);
+      const found = timeline ? timelineTaskIds(timeline) : null;
+      taskIds = found && found.size > 0 ? found : null;
     } catch (error: any) {
-      console.warn(`⚠️ Registro chiavi: ricontrollo ${workDate} non letto:`, error?.message || error);
-      dayByDate.set(workDate, null);
+      console.warn(`⚠️ Registro chiavi: giornata ${workDate} non letta:`, error?.message || error);
+      taskIds = null;
+    }
+    keys.push(...unreturnedKeysOnDay(rows, taskIds));
+  }
+  keys.sort((a, b) => a.workDate.localeCompare(b.workDate) || a.cleanerName.localeCompare(b.cleanerName, "it"));
+  return { ...payload, keys };
+}
+
+function timelineTaskIds(timeline: any): Set<number> {
+  const taskIds = new Set<number>();
+  for (const entry of timeline?.cleaners_assignments ?? []) {
+    for (const task of entry?.tasks ?? []) {
+      const taskId = Number(task?.task_id ?? task?.id);
+      if (Number.isInteger(taskId) && taskId > 0) taskIds.add(taskId);
     }
   }
-
-  const stale = staleUnreturnedHandovers(outstanding, returned, dayByDate);
-  if (stale.length === 0) return 0;
-  await query(
-    `
-      UPDATE hk_key_handovers AS handover
-      SET returned = TRUE,
-          returned_at = COALESCE(handover.returned_at, NOW()),
-          updated_at = NOW()
-      FROM unnest($1::date[], $2::int[]) AS stale(work_date, task_id)
-      WHERE handover.work_date = stale.work_date
-        AND handover.task_id = stale.task_id
-        AND handover.returned = FALSE
-        AND handover.lost = FALSE
-    `,
-    [stale.map((row) => row.workDate), stale.map((row) => row.taskId)]
-  );
-  console.log(`🔑 Registro chiavi: ${stale.length} chiavi non restituite riallineate`);
-  return stale.length;
+  return taskIds;
 }
 
 async function loadOutstandingKeys(

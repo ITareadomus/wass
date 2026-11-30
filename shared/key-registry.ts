@@ -150,6 +150,18 @@ export function calendarDateInRome(now = new Date()): string {
   }).format(now);
 }
 
+/**
+ * La lista delle non restituite segue solo quella giornata.
+ * Null se la giornata non si legge: le righe restano, non si nascondono.
+ */
+export function unreturnedKeysOnDay<T extends { taskId: number }>(
+  keys: T[],
+  taskIdsOnDay: Set<number> | null
+): T[] {
+  if (taskIdsOnDay == null) return keys;
+  return keys.filter((key) => taskIdsOnDay.has(key.taskId));
+}
+
 /** Le chiavi non restituite compaiono anche nella giornata stessa, non solo nei giorni passati. */
 export function isLostKeyVisible(workDate: string, today: string): boolean {
   return workDate <= today;
@@ -205,48 +217,6 @@ export function logisticCodeKeys(code: string): string[] {
     if (canonical !== trimmed && canonical !== "0") keys.push(canonical);
   }
   return keys;
-}
-
-export function logisticCodesOverlap(left: string, right: string): boolean {
-  const keys = new Set(logisticCodeKeys(left));
-  return logisticCodeKeys(right).some((key) => keys.has(key));
-}
-
-export type KeyHandoverIdentity = {
-  workDate: string;
-  taskId: number;
-  logisticCode: string;
-};
-
-/** Presenza della chiave nella timeline di una giornata. Null se la giornata non si può leggere. */
-export type KeyDayPresence = {
-  taskIds: Set<number>;
-  codes: Set<string>;
-};
-
-/**
- * Righe "non restituita" da chiudere.
- * La chiave è già tornata in un giorno successivo, oppure il task è uscito dalla giornata
- * e al suo posto c'è un altro task dello stesso appartamento.
- */
-export function staleUnreturnedHandovers(
-  outstanding: KeyHandoverIdentity[],
-  returned: KeyHandoverIdentity[],
-  dayByDate: Map<string, KeyDayPresence | null>
-): KeyHandoverIdentity[] {
-  const stale: KeyHandoverIdentity[] = [];
-  for (const row of outstanding) {
-    const cameBackLater = returned.some(
-      (item) => item.workDate > row.workDate && logisticCodesOverlap(item.logisticCode, row.logisticCode)
-    );
-    const day = dayByDate.get(row.workDate);
-    const replacedOnDay =
-      day != null &&
-      !day.taskIds.has(row.taskId) &&
-      logisticCodeKeys(row.logisticCode).some((key) => day.codes.has(key));
-    if (cameBackLater || replacedOnDay) stale.push(row);
-  }
-  return stale;
 }
 
 function matchesClassicCode(logisticCode: string, classicCodes: Set<string>): boolean {

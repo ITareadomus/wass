@@ -7,6 +7,7 @@ import {
   hasClassicKey,
   isLostKeyVisible,
   isLostKeyListed,
+  unreturnedKeysOnDay,
   registryKeyIcon,
   bagCheckApplies,
   bagCheckTotals,
@@ -14,7 +15,6 @@ import {
   nextKeyHandoverStatus,
   priorAlertTone,
   selectKeyRegistryTasks,
-  staleUnreturnedHandovers,
 } from "./key-registry";
 import type { StructureAccessBundle } from "./structure-access-keys";
 
@@ -105,50 +105,16 @@ describe("check borsone", () => {
   });
 });
 
-describe("ricontrollo chiavi non restituite", () => {
-  const day = (taskIds: number[], codes: string[]) => ({
-    taskIds: new Set(taskIds),
-    codes: new Set(codes),
-  });
-
-  it("chiude la riga se la stessa chiave risulta restituita in un giorno successivo", () => {
-    const stale = staleUnreturnedHandovers(
-      [{ workDate: "2026-11-01", taskId: 10, logisticCode: "100" }],
-      [{ workDate: "2026-11-03", taskId: 40, logisticCode: "0100" }],
-      new Map([["2026-11-01", day([10], ["100"])]])
-    );
-    expect(stale.map((row) => row.taskId)).toEqual([10]);
-  });
-
-  it("chiude la riga vecchia se la giornata ha un altro task dello stesso appartamento", () => {
-    const stale = staleUnreturnedHandovers(
-      [{ workDate: "2026-11-01", taskId: 10, logisticCode: "100" }],
-      [],
-      new Map([["2026-11-01", day([11], ["100"])]])
-    );
-    expect(stale.map((row) => row.taskId)).toEqual([10]);
-  });
-
-  it("tiene la chiave se quel task è ancora nella giornata e non è tornata dopo", () => {
-    const stale = staleUnreturnedHandovers(
-      [{ workDate: "2026-11-01", taskId: 10, logisticCode: "100" }],
-      [{ workDate: "2026-10-30", taskId: 4, logisticCode: "100" }],
-      new Map([["2026-11-01", day([10], ["100"])]])
-    );
-    expect(stale).toEqual([]);
-  });
-
-  it("tiene la riga orfana se la giornata non si legge e non c'è una restituzione successiva", () => {
-    const stale = staleUnreturnedHandovers(
-      [{ workDate: "2026-11-01", taskId: 10, logisticCode: "100" }],
-      [],
-      new Map([["2026-11-01", null]])
-    );
-    expect(stale).toEqual([]);
-  });
-});
-
 describe("chiavi non restituite", () => {
+  it("tiene solo le chiavi ancora presenti in quella giornata", () => {
+    const keys = [
+      { taskId: 10, workDate: "2026-11-05" },
+      { taskId: 11, workDate: "2026-11-05" },
+    ];
+    expect(unreturnedKeysOnDay(keys, new Set([10])).map((key) => key.taskId)).toEqual([10]);
+    expect(unreturnedKeysOnDay(keys, null)).toEqual(keys);
+  });
+
   it("mostra i giorni passati e la giornata stessa, e conta i giorni mancanti", () => {
     expect(isLostKeyVisible("2026-10-17", "2026-10-18")).toBe(true);
     expect(isLostKeyVisible("2026-10-18", "2026-10-18")).toBe(true);
