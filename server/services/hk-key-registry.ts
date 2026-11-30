@@ -11,6 +11,9 @@ import {
   keyHandoverStatus,
   keyRegistryExceptionClientIds,
   logisticCodeKeys,
+  staleUnreturnedHandovers,
+  type KeyDayPresence,
+  type KeyHandoverIdentity,
   type KeyHandoverStatus,
   type KeyPriorAlert,
   type KeyRegistryApartment,
@@ -786,7 +789,98 @@ export async function loadLostKeys(now = new Date()): Promise<LostKeysPayload> {
 }
 
 export async function loadUnreturnedKeys(now = new Date()): Promise<LostKeysPayload> {
+  await reconcileStaleUnreturnedKeys(now);
   return loadOutstandingKeys("unreturned", now);
+}
+
+function timelineKeyPresence(timeline: any): KeyDayPresence {
+  const taskIds = new Set<number>();
+  const codes = new Set<string>();
+  for (const entry of timeline?.cleaners_assignments ?? []) {
+    for (const task of entry?.tasks ?? []) {
+      const taskId = Number(task?.task_id);
+      const logisticCode = asText(task?.logistic_code);
+      if (!Number.isInteger(taskId) || taskId <= 0 || !logisticCode) continue;
+      taskIds.add(taskId);
+      for (const key of logisticCodeKeys(logisticCode)) codes.add(key);
+    }
+  }
+  return { taskIds, codes };
+}
+
+/** Chiude le righe non restituite rimaste aperte dopo una restituzione o un cambio di task. */
+async function reconcileStaleUnreturnedKeys(now = new Date()): Promise<number> {
+  await ensureHkKeyHandoverTable();
+  const today = calendarDateInRome(now);
+  const open = await query(
+    `
+      SELECT to_char(work_date, 'YYYY-MM-DD') AS work_date, task_id, logistic_code
+      FROM hk_key_handovers
+      WHERE delivered = TRUE AND returned = FALSE AND lost = FALSE
+        AND work_date <= $1::date
+    `,
+    [today]
+  );
+  const outstanding: KeyHandoverIdentity[] = open.rows.flatMap((row) => {
+    const workDate = asWorkDate(row.work_date);
+    const taskId = Number(row.task_id);
+    const logisticCode = asText(row.logistic_code);
+    if (!workDate || !Number.isInteger(taskId) || taskId <= 0 || !logisticCode) return [];
+    return [{ workDate, taskId, logisticCode }];
+  });
+  if (outstanding.length === 0) return 0;
+
+  const codes = [...new Set(outstanding.flatMap((row) => logisticCodeKeys(row.logisticCode)))];
+  const returnedRows = await query(
+    `
+      SELECT to_char(work_date, 'YYYY-MM-DD') AS work_date, task_id, logistic_code
+      FROM hk_key_handovers
+      WHERE returned = TRUE AND lost = FALSE
+        AND work_date <= $1::date
+        AND (
+          logistic_code = ANY($2::text[])
+          OR ltrim(logistic_code, '0') = ANY($2::text[])
+        )
+    `,
+    [today, codes]
+  );
+  const returned: KeyHandoverIdentity[] = returnedRows.rows.flatMap((row) => {
+    const workDate = asWorkDate(row.work_date);
+    const taskId = Number(row.task_id);
+    const logisticCode = asText(row.logistic_code);
+    if (!workDate || !Number.isInteger(taskId) || taskId <= 0 || !logisticCode) return [];
+    return [{ workDate, taskId, logisticCode }];
+  });
+
+  const dayByDate = new Map<string, KeyDayPresence | null>();
+  for (const workDate of new Set(outstanding.map((row) => row.workDate))) {
+    try {
+      const timeline = await loadTimeline(workDate, "housekeeping");
+      dayByDate.set(workDate, timeline ? timelineKeyPresence(timeline) : null);
+    } catch (error: any) {
+      console.warn(`⚠️ Registro chiavi: ricontrollo ${workDate} non letto:`, error?.message || error);
+      dayByDate.set(workDate, null);
+    }
+  }
+
+  const stale = staleUnreturnedHandovers(outstanding, returned, dayByDate);
+  if (stale.length === 0) return 0;
+  await query(
+    `
+      UPDATE hk_key_handovers AS handover
+      SET returned = TRUE,
+          returned_at = COALESCE(handover.returned_at, NOW()),
+          updated_at = NOW()
+      FROM unnest($1::date[], $2::int[]) AS stale(work_date, task_id)
+      WHERE handover.work_date = stale.work_date
+        AND handover.task_id = stale.task_id
+        AND handover.returned = FALSE
+        AND handover.lost = FALSE
+    `,
+    [stale.map((row) => row.workDate), stale.map((row) => row.taskId)]
+  );
+  console.log(`🔑 Registro chiavi: ${stale.length} chiavi non restituite riallineate`);
+  return stale.length;
 }
 
 async function loadOutstandingKeys(
@@ -893,12 +987,43 @@ export async function setKeyHandover(
 ): Promise<{ taskId: number; status: KeyHandoverStatus }> {
   const registry = await loadKeyRegistry(workDate);
   const found = findRegistryApartment(registry, taskId);
-  if (!found) {
-    throw new Error("Appartamento non presente nel registro di questa giornata");
-  }
-  assertKeyStatesEnabled(found.apartment);
   const flags = HANDOVER_FLAGS[status];
-  const cleanerName = [found.cleaner.name, found.cleaner.lastname].filter(Boolean).join(" ").trim();
+  let cleanerId = 0;
+  let logisticCode = "";
+  let cleanerName = "";
+  let matricola: string | null = null;
+  let aptCode: string | null = null;
+  let customerName: string | null = null;
+  if (found) {
+    assertKeyStatesEnabled(found.apartment);
+    cleanerId = found.cleaner.cleanerId;
+    logisticCode = found.apartment.logisticCode;
+    cleanerName = [found.cleaner.name, found.cleaner.lastname].filter(Boolean).join(" ").trim();
+    matricola = found.cleaner.matricola;
+    aptCode = found.apartment.aptCode;
+    customerName = found.apartment.customerName;
+  } else {
+    const existing = await query(
+      `
+        SELECT cleaner_id, logistic_code, cleaner_name, matricola, apt_code, customer_name
+        FROM hk_key_handovers
+        WHERE work_date = $1::date AND task_id = $2
+      `,
+      [workDate, taskId]
+    );
+    const row = existing.rows[0];
+    const storedCleanerId = Number(row?.cleaner_id);
+    const storedCode = asText(row?.logistic_code);
+    if (!row || !Number.isInteger(storedCleanerId) || storedCleanerId <= 0 || !storedCode) {
+      throw new Error("Appartamento non presente nel registro di questa giornata");
+    }
+    cleanerId = storedCleanerId;
+    logisticCode = storedCode;
+    cleanerName = asText(row.cleaner_name) ?? "";
+    matricola = asText(row.matricola);
+    aptCode = asText(row.apt_code);
+    customerName = asText(row.customer_name);
+  }
   await query(
     `
       INSERT INTO hk_key_handovers (
@@ -942,15 +1067,15 @@ export async function setKeyHandover(
     [
       workDate,
       taskId,
-      found.cleaner.cleanerId,
-      found.apartment.logisticCode,
+      cleanerId,
+      logisticCode,
       flags.prepared,
       flags.delivered,
       flags.returned,
       cleanerName || null,
-      found.cleaner.matricola,
-      found.apartment.aptCode,
-      found.apartment.customerName,
+      matricola,
+      aptCode,
+      customerName,
     ]
   );
   return { taskId, status };

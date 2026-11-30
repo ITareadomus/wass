@@ -14,6 +14,7 @@ import {
   nextKeyHandoverStatus,
   priorAlertTone,
   selectKeyRegistryTasks,
+  staleUnreturnedHandovers,
 } from "./key-registry";
 import type { StructureAccessBundle } from "./structure-access-keys";
 
@@ -101,6 +102,49 @@ describe("check borsone", () => {
         { physicalKey: true, lost: true, delivered: false, bagReady: false },
       ])
     ).toEqual({ ready: 2, missing: 3 });
+  });
+});
+
+describe("ricontrollo chiavi non restituite", () => {
+  const day = (taskIds: number[], codes: string[]) => ({
+    taskIds: new Set(taskIds),
+    codes: new Set(codes),
+  });
+
+  it("chiude la riga se la stessa chiave risulta restituita in un giorno successivo", () => {
+    const stale = staleUnreturnedHandovers(
+      [{ workDate: "2026-11-01", taskId: 10, logisticCode: "100" }],
+      [{ workDate: "2026-11-03", taskId: 40, logisticCode: "0100" }],
+      new Map([["2026-11-01", day([10], ["100"])]])
+    );
+    expect(stale.map((row) => row.taskId)).toEqual([10]);
+  });
+
+  it("chiude la riga vecchia se la giornata ha un altro task dello stesso appartamento", () => {
+    const stale = staleUnreturnedHandovers(
+      [{ workDate: "2026-11-01", taskId: 10, logisticCode: "100" }],
+      [],
+      new Map([["2026-11-01", day([11], ["100"])]])
+    );
+    expect(stale.map((row) => row.taskId)).toEqual([10]);
+  });
+
+  it("tiene la chiave se quel task è ancora nella giornata e non è tornata dopo", () => {
+    const stale = staleUnreturnedHandovers(
+      [{ workDate: "2026-11-01", taskId: 10, logisticCode: "100" }],
+      [{ workDate: "2026-10-30", taskId: 4, logisticCode: "100" }],
+      new Map([["2026-11-01", day([10], ["100"])]])
+    );
+    expect(stale).toEqual([]);
+  });
+
+  it("tiene la riga orfana se la giornata non si legge e non c'è una restituzione successiva", () => {
+    const stale = staleUnreturnedHandovers(
+      [{ workDate: "2026-11-01", taskId: 10, logisticCode: "100" }],
+      [],
+      new Map([["2026-11-01", null]])
+    );
+    expect(stale).toEqual([]);
   });
 });
 
