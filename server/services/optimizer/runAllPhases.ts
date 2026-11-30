@@ -929,11 +929,11 @@ export async function applyOptimizerToProduction(
     // (or restored), the underlying sequence can lag behind and generate duplicates.
     // This would break MERGE MODE inserts with "duplicate key ... daily_assignments_current_pkey".
     await client.query(`
-      SELECT setval(
-        pg_get_serial_sequence('${assignmentsTable}', 'id'),
-        (SELECT COALESCE(MAX(id), 0) FROM ${assignmentsTable}),
-        true
-      )
+      SELECT CASE
+        WHEN max_id > 0 THEN setval(pg_get_serial_sequence('${assignmentsTable}', 'id'), max_id, true)
+        ELSE 1
+      END
+      FROM (SELECT COALESCE(MAX(id), 0) AS max_id FROM ${assignmentsTable}) ids
     `);
 
     result.deletedCount = 0;
@@ -1613,11 +1613,11 @@ export async function applyWaveToProduction(
     await acquireTimelineWriteLock(client, workDate, 'housekeeping');
 
     await client.query(`
-      SELECT setval(
-        pg_get_serial_sequence('daily_assignments_current', 'id'),
-        (SELECT COALESCE(MAX(id), 0) FROM daily_assignments_current),
-        true
-      )
+      SELECT CASE
+        WHEN max_id > 0 THEN setval(pg_get_serial_sequence('daily_assignments_current', 'id'), max_id, true)
+        ELSE 1
+      END
+      FROM (SELECT COALESCE(MAX(id), 0) AS max_id FROM daily_assignments_current) ids
     `);
 
     // Insert only assignments matching the requested priority
