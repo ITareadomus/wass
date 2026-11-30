@@ -1,16 +1,43 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import {
+  DndContext,
+  KeyboardSensor,
+  PointerSensor,
+  closestCenter,
+  useSensor,
+  useSensors,
+  type DragEndEvent,
+} from "@dnd-kit/core";
+import {
+  SortableContext,
+  arrayMove,
+  sortableKeyboardCoordinates,
+  useSortable,
+  verticalListSortingStrategy,
+} from "@dnd-kit/sortable";
+import { CSS } from "@dnd-kit/utilities";
+import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Checkbox } from "@/components/ui/checkbox";
 import { cn } from "@/lib/utils";
-import { Check, Pencil, Plus, Trash2 } from "lucide-react";
+import { Check, GripVertical, Pencil, Plus, Trash2 } from "lucide-react";
 import {
   HK_BUILTIN_PROFILES,
   HK_CONSTRAINT_FIELDS,
   HK_CONSTRAINT_PRESETS,
+  constraintOrderOf,
   nextCustomProfileId,
   sameHkConstraintSettings,
   type ConstraintMode,
+  type HkConstraintRankId,
   type HkConstraintSettings,
   type HkNamedProfile,
   type HkProfileLibrary,
@@ -23,6 +50,37 @@ const MODE_LABELS: Array<{ id: ConstraintMode; label: string }> = [
   { id: "soft", label: "Preferibile" },
   { id: "hard", label: "Obbligatorio" },
 ];
+
+function ConstraintRankRow({
+  id,
+  position,
+  children,
+}: {
+  id: HkConstraintRankId;
+  position: number;
+  children: ReactNode;
+}) {
+  const { attributes, listeners, setNodeRef, setActivatorNodeRef, transform, transition, isDragging } = useSortable({ id });
+  return (
+    <div
+      ref={setNodeRef}
+      style={{ transform: CSS.Transform.toString(transform), transition }}
+      className={cn("flex gap-3 bg-background p-4", isDragging && "relative z-10 shadow-lg")}
+    >
+      <button
+        type="button"
+        ref={setActivatorNodeRef}
+        className="mt-0.5 flex h-9 w-9 shrink-0 cursor-grab items-center justify-center rounded-md text-muted-foreground hover:bg-muted active:cursor-grabbing"
+        aria-label={`Sposta, posizione ${position}`}
+        {...attributes}
+        {...listeners}
+      >
+        <GripVertical className="h-4 w-4" />
+      </button>
+      <div className="min-w-0 flex-1">{children}</div>
+    </div>
+  );
+}
 
 function ModeSwitch({
   value,
@@ -64,6 +122,7 @@ export function HkAlgorithmSettings({
 }) {
   const groups = Array.from(new Set(HK_CONSTRAINT_FIELDS.map((field) => field.group)));
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [priorityOpen, setPriorityOpen] = useState(false);
   const [draftName, setDraftName] = useState("");
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const stateRef = useRef({ value, profiles });
@@ -160,6 +219,23 @@ export function HkAlgorithmSettings({
 
   const setMode = (id: keyof HkConstraintSettings, mode: ConstraintMode) => {
     writeActive({ ...stateRef.current.value, [id]: mode });
+  };
+
+  const sensors = useSensors(
+    useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
+    useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
+  );
+  const constraintOrder = constraintOrderOf(value.constraintOrder);
+
+  const onConstraintDragEnd = (event: DragEndEvent) => {
+    const { active, over } = event;
+    if (!over || active.id === over.id) return;
+    const current = stateRef.current.value;
+    const order = constraintOrderOf(current.constraintOrder);
+    const from = order.indexOf(String(active.id) as HkConstraintRankId);
+    const to = order.indexOf(String(over.id) as HkConstraintRankId);
+    if (from < 0 || to < 0) return;
+    writeActive({ ...current, constraintOrder: arrayMove(order, from, to) });
   };
 
   return (
@@ -264,7 +340,12 @@ export function HkAlgorithmSettings({
 
       {groups.map((group) => (
         <section key={group} className="space-y-3">
-          <h2 className="text-lg font-semibold">{group}</h2>
+          <div className="flex items-center justify-between gap-3">
+            <h2 className="text-lg font-semibold">{group}</h2>
+            <Button type="button" variant="outline" onClick={() => setPriorityOpen(true)}>
+              Priorità vincoli
+            </Button>
+          </div>
           <div className="divide-y rounded-xl border">
             {HK_CONSTRAINT_FIELDS.filter((field) => field.group === group).map((field) => {
               const mode = value[field.id] as ConstraintMode;
@@ -332,8 +413,38 @@ export function HkAlgorithmSettings({
         </section>
       ))}
 
+      <Dialog open={priorityOpen} onOpenChange={setPriorityOpen}>
+        <DialogContent className="max-h-[85vh] max-w-md overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle>Priorità vincoli</DialogTitle>
+            <DialogDescription>
+              Trascina dalla maniglia. Il primo vince quando due vincoli della stessa forza non possono stare insieme. Un obbligatorio resta più forte di un preferibile, anche se sta più in basso.
+            </DialogDescription>
+          </DialogHeader>
+          <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={onConstraintDragEnd}>
+            <SortableContext items={constraintOrder} strategy={verticalListSortingStrategy}>
+              <div className="divide-y rounded-xl border">
+                {constraintOrder.map((id, index) => {
+                  const field = HK_CONSTRAINT_FIELDS.find((item) => item.id === id);
+                  if (!field) return null;
+                  return (
+                    <ConstraintRankRow key={field.id} id={field.id as HkConstraintRankId} position={index + 1}>
+                      <div className="font-medium">
+                        <span className="mr-2 text-muted-foreground">{index + 1}</span>
+                        {field.title}
+                      </div>
+                      <p className="text-sm text-muted-foreground">{field.detail}</p>
+                    </ConstraintRankRow>
+                  );
+                })}
+              </div>
+            </SortableContext>
+          </DndContext>
+        </DialogContent>
+      </Dialog>
+
       <p className="text-sm text-muted-foreground">
-        Obbligatorio evita quell'abbinamento finché c'è un'altra scelta. Preferibile lo fa pesare. Spento lo ignora. Ogni cleaner resta entro 4 task; un quinto entra solo se con 4 i task non ci stanno tutti. Se i posti bastano, ogni task viene assegnato.
+        Obbligatorio evita quell'abbinamento finché c'è un'altra scelta. Preferibile lo fa pesare. Spento lo ignora. Se due obbligatori si scontrano, vince quello più in alto; lo stesso vale tra due preferibili. Ogni cleaner resta entro 4 task; un quinto entra solo se con 4 i task non ci stanno tutti. Se i posti bastano, ogni task viene assegnato.
         {active ? ` Il profilo aperto è ${active.name}.` : ""}
       </p>
     </div>

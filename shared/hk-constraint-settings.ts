@@ -1,5 +1,36 @@
 export type ConstraintMode = "off" | "soft" | "hard";
 
+/** Dal più importante al meno importante, quando due vincoli della stessa forza non possono stare insieme. */
+export const HK_CONSTRAINT_ORDER = [
+  "checkout",
+  "checkin",
+  "triadeCeiling",
+  "formatoreTriade",
+  "workloadBalance",
+  "highLevelFirst",
+  "travel",
+] as const;
+
+export type HkConstraintRankId = (typeof HK_CONSTRAINT_ORDER)[number];
+
+export function constraintOrderOf(value: unknown): HkConstraintRankId[] {
+  const known = new Set<string>(HK_CONSTRAINT_ORDER);
+  const seen = new Set<string>();
+  const order: HkConstraintRankId[] = [];
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      const id = String(item);
+      if (!known.has(id) || seen.has(id)) continue;
+      seen.add(id);
+      order.push(id as HkConstraintRankId);
+    }
+  }
+  for (const id of HK_CONSTRAINT_ORDER) {
+    if (!seen.has(id)) order.push(id);
+  }
+  return order;
+}
+
 export interface HkConstraintSettings {
   triadeCeiling: ConstraintMode;
   /** Il giro di assegnazioni parte dagli appartamenti di livello triade più alto. */
@@ -38,6 +69,8 @@ export interface HkConstraintSettings {
   phase5Iterations: number;
   fairnessIterations: number;
   triadSwap: boolean;
+  /** Dal più importante al meno importante. */
+  constraintOrder: readonly HkConstraintRankId[];
 }
 
 export const HK_SOFT_PENALTY = {
@@ -90,6 +123,7 @@ export const HK_CONSTRAINT_PRESETS = {
     phase5Iterations: 80,
     fairnessIterations: 30,
     triadSwap: true,
+    constraintOrder: [...HK_CONSTRAINT_ORDER],
   },
   triade: {
     triadeCeiling: "hard",
@@ -125,6 +159,7 @@ export const HK_CONSTRAINT_PRESETS = {
     phase5Iterations: 0,
     fairnessIterations: 0,
     triadSwap: true,
+    constraintOrder: [...HK_CONSTRAINT_ORDER],
   },
   distance: {
     triadeCeiling: "off",
@@ -160,6 +195,7 @@ export const HK_CONSTRAINT_PRESETS = {
     phase5Iterations: 80,
     fairnessIterations: 30,
     triadSwap: false,
+    constraintOrder: [...HK_CONSTRAINT_ORDER],
   },
 } as const satisfies Record<string, HkConstraintSettings>;
 
@@ -283,6 +319,7 @@ export function parseHkConstraintSettings(raw: unknown): HkConstraintSettings {
     formatoreLevel1: asBool(source.formatoreLevel1, base.formatoreLevel1),
     formatoreLevel2: asBool(source.formatoreLevel2, base.formatoreLevel2),
     formatoreLevel3: asBool(source.formatoreLevel3, base.formatoreLevel3),
+    constraintOrder: constraintOrderOf(source.constraintOrder),
   };
 }
 
@@ -313,9 +350,19 @@ export function hkSettingsForHypothesis(id: string | null | undefined): HkConstr
 }
 
 export function sameHkConstraintSettings(a: HkConstraintSettings, b: HkConstraintSettings): boolean {
-  return (Object.keys(HK_CONSTRAINT_PRESETS.balanced) as Array<keyof HkConstraintSettings>).every(
-    (key) => a[key] === b[key],
-  );
+  return (Object.keys(HK_CONSTRAINT_PRESETS.balanced) as Array<keyof HkConstraintSettings>).every((key) => {
+    const left = a[key];
+    const right = b[key];
+    if (Array.isArray(left) || Array.isArray(right)) {
+      return (
+        Array.isArray(left) &&
+        Array.isArray(right) &&
+        left.length === right.length &&
+        left.every((item, index) => item === right[index])
+      );
+    }
+    return left === right;
+  });
 }
 
 export const HK_BUILTIN_PROFILES: Array<{ id: HkConstraintPresetId; name: string; detail: string }> = [
