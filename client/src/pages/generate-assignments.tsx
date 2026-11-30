@@ -986,7 +986,7 @@ export default function GenerateAssignments() {
 
   useHousekeepingExecutionStatusPoll({
     workDate: format(selectedDate, "yyyy-MM-dd"),
-    enabled: !isExtracting && !isOfficeScope && hasTimelineAssignments,
+    enabled: !isExtracting && !isOfficeScope && !isAlgTest && hasTimelineAssignments,
     isPaused: () =>
       isDraggingRef.current || isLoadingDragDrop || isRefreshingContainers,
     buildUrl: (workDate) =>

@@ -147,6 +147,7 @@ async function rejectIfHousekeepingTasksCleaned(
   res: any,
   taskIds: Array<{ task_id?: unknown; id?: unknown; cleaned?: unknown; housekeeping_execution_status?: unknown } | string | number | null | undefined>
 ): Promise<boolean> {
+  if (resolveScopeFromReq(res?.req) === "alg-test") return false;
   try {
     const { isHousekeepingTaskCleaned } = await import(
       "../shared/housekeeping-task-execution-status"
@@ -2274,10 +2275,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
         });
       }
 
-      const { enrichHousekeepingTimelineExecutionStatus } = await import(
-        "./services/adam-housekeeping-execution-status-enrichment"
-      );
-      await enrichHousekeepingTimelineExecutionStatus(timeline);
+      if (resolveScopeFromReq(req) !== "alg-test") {
+        const { enrichHousekeepingTimelineExecutionStatus } = await import(
+          "./services/adam-housekeeping-execution-status-enrichment"
+        );
+        await enrichHousekeepingTimelineExecutionStatus(timeline);
+      }
 
       console.log(`✅ Timeline caricata per ${workDate}: ${timeline.cleaners_assignments?.length || 0} cleaners`);
       res.json(timeline);
@@ -2348,13 +2351,17 @@ export async function registerRoutes(app: Express): Promise<Server> {
         });
       }
 
-      const { loadHousekeepingTimelineExecutionStatusByDate } = await import(
-        "./services/adam-housekeeping-execution-status-enrichment"
-      );
-      const statuses = await loadHousekeepingTimelineExecutionStatusByDate(
-        workDate,
-        resolveScopeFromReq(req)
-      );
+      const statuses = resolveScopeFromReq(req) === "alg-test"
+        ? {}
+        : await (async () => {
+            const { loadHousekeepingTimelineExecutionStatusByDate } = await import(
+              "./services/adam-housekeeping-execution-status-enrichment"
+            );
+            return loadHousekeepingTimelineExecutionStatusByDate(
+              workDate,
+              resolveScopeFromReq(req)
+            );
+          })();
       res.json({ success: true, date: workDate, statuses });
     } catch (error: any) {
       console.error("GET /api/timeline/execution-status:", error);
