@@ -126,6 +126,9 @@ export default function LogisticsDriverSheet() {
         return changed ? { ...prev, tasks } : prev;
       });
     },
+    onScheduleUpdated: () => {
+      void loadGroup();
+    },
   });
 
   if (!Number.isFinite(driverId)) {

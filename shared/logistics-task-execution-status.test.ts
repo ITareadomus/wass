@@ -6,6 +6,9 @@ import {
   isLogisticsExecutionFieldSet,
   pickLogisticsExecutionStatusFields,
   mergeLogisticsExecutionStatusIntoAssignments,
+  compareLogisticsTasksByLiveSequence,
+  latestLogisticsExecutionTaskId,
+  reorderLogisticsTasksByActualExecution,
 } from "./logistics-task-execution-status";
 
 describe("resolveLogisticsTaskExecutionStatus", () => {
@@ -160,5 +163,45 @@ describe("mergeLogisticsExecutionStatusIntoAssignments", () => {
     );
     assert.equal(changed, false);
     assert.equal(next, assignments);
+  });
+});
+
+describe("compareLogisticsTasksByLiveSequence", () => {
+  it("puts opened and completed tasks first in the order they were started", () => {
+    const tasks = [
+      { id: "a", sequence: 1 },
+      { id: "b", sequence: 2, lg_real_start: "09:10:00", lg_real_end: "09:40:00" },
+      { id: "c", sequence: 3, lg_real_start: "11:05:00", lg_real_end: null, lg_paused: false },
+      { id: "d", sequence: 4 },
+      { id: "e", sequence: 5, lg_real_start: "10:00:00", lg_real_end: null, lg_paused: true },
+    ];
+
+    const ordered = [...tasks].sort(compareLogisticsTasksByLiveSequence).map((task) => task.id);
+    assert.deepEqual(ordered, ["b", "e", "c", "a", "d"]);
+    assert.equal(latestLogisticsExecutionTaskId(tasks), "c");
+  });
+
+  it("does not report a change once the actual order is already applied", () => {
+    const tasks = [
+      { id: "b", sequence: 2, lg_real_start: "09:10:00", lg_real_end: "09:40:00" },
+      { id: "e", sequence: 5, lg_real_start: "10:00:00", lg_real_end: null, lg_paused: true },
+      { id: "c", sequence: 3, lg_real_start: "11:05:00", lg_real_end: null, lg_paused: false },
+      { id: "a", sequence: 1 },
+      { id: "d", sequence: 4 },
+    ];
+    const first = reorderLogisticsTasksByActualExecution([
+      tasks[3],
+      tasks[0],
+      tasks[2],
+      tasks[4],
+      tasks[1],
+    ]);
+    assert.equal(first.changed, true);
+    assert.deepEqual(
+      first.tasks.map((task) => task.id),
+      ["b", "e", "c", "a", "d"]
+    );
+    const second = reorderLogisticsTasksByActualExecution(first.tasks);
+    assert.equal(second.changed, false);
   });
 });

@@ -7,7 +7,7 @@ type ExecutionStatusMap = Record<string, LogisticsTaskExecutionStatusFields>;
 
 async function fetchLogisticsTimelineExecutionStatus(
   workDate: string
-): Promise<ExecutionStatusMap | null> {
+): Promise<{ statuses: ExecutionStatusMap; scheduleUpdated: boolean } | null> {
   try {
     const response = await fetch(
       `/api/logistics-timeline/execution-status?date=${encodeURIComponent(workDate)}`,
@@ -21,26 +21,32 @@ async function fetchLogisticsTimelineExecutionStatus(
     if (!data?.success || !data.statuses || typeof data.statuses !== "object") {
       return null;
     }
-    return data.statuses as ExecutionStatusMap;
+    return {
+      statuses: data.statuses as ExecutionStatusMap,
+      scheduleUpdated: data.scheduleUpdated === true,
+    };
   } catch {
     return null;
   }
 }
 
 /**
- * Poll ADAM execution status for logistics timeline colors (start / pause / complete)
- * without reloading the full timeline.
+ * Poll ADAM execution status. Se l'ordine reale è cambiato, il server ricalcola
+ * sequenza e orari: onScheduleUpdated ricarica la timeline salvata.
  */
 export function useLogisticsExecutionStatusPoll(options: {
   workDate: string;
   enabled?: boolean;
   isPaused?: () => boolean;
   onStatuses: (statuses: ExecutionStatusMap) => void;
+  onScheduleUpdated?: () => void;
 }) {
-  const { workDate, enabled = true, isPaused, onStatuses } = options;
+  const { workDate, enabled = true, isPaused, onStatuses, onScheduleUpdated } = options;
   const onStatusesRef = useRef(onStatuses);
+  const onScheduleUpdatedRef = useRef(onScheduleUpdated);
   const isPausedRef = useRef(isPaused);
   onStatusesRef.current = onStatuses;
+  onScheduleUpdatedRef.current = onScheduleUpdated;
   isPausedRef.current = isPaused;
 
   useEffect(() => {
@@ -56,10 +62,11 @@ export function useLogisticsExecutionStatusPoll(options: {
 
       inFlight = true;
       try {
-        const statuses = await fetchLogisticsTimelineExecutionStatus(workDate);
-        if (stopped || !statuses) return;
+        const result = await fetchLogisticsTimelineExecutionStatus(workDate);
+        if (stopped || !result) return;
         if (isPausedRef.current?.()) return;
-        onStatusesRef.current(statuses);
+        onStatusesRef.current(result.statuses);
+        if (result.scheduleUpdated) onScheduleUpdatedRef.current?.();
       } finally {
         inFlight = false;
       }

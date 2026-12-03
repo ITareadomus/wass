@@ -125,12 +125,14 @@ export function getSequenceSummaryTaskRowClassName({
   isMapFiltered,
   isDragging,
   executionStatus,
+  isLatestExecution,
 }: {
   isTimelineViolated?: boolean;
   isHighlighted?: boolean;
   isMapFiltered?: boolean;
   isDragging?: boolean;
   executionStatus?: LogisticsTaskExecutionStatus | null;
+  isLatestExecution?: boolean;
 } = {}) {
   const statusClass = logisticsExecutionStatusSurfaceClass(executionStatus);
   const statusWinsOverViolation = hasLogisticsExecutionStatusColor(executionStatus);
@@ -153,6 +155,7 @@ export function getSequenceSummaryTaskRowClassName({
             )
           : "border-border/70 bg-background",
     isDragging && "cursor-grabbing shadow-md ring-1 ring-custom-blue/40",
+    isLatestExecution && "task-latest-execution-outline",
   );
 }
 

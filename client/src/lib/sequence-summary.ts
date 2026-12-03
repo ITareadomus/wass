@@ -13,6 +13,9 @@ import {
   type LogisticsTaskKind,
 } from "@shared/logistics-task-kind";
 import {
+  compareLogisticsTasksByLiveSequence,
+  latestLogisticsExecutionTaskId,
+  logisticsExecutionTaskKey,
   resolveLogisticsTaskExecutionStatus,
   type LogisticsTaskExecutionStatus,
 } from "@shared/logistics-task-execution-status";
@@ -47,6 +50,8 @@ export type SequenceSummaryEntry = {
   timelineViolated?: boolean;
   timelineViolationBlink?: boolean;
   violationMessages?: string[];
+  /** Ultimo task aperto o compilato di questo autista. */
+  isLatestExecution?: boolean;
 };
 
 export type SequenceSummaryGroup = {
@@ -59,6 +64,11 @@ export type SequenceSummaryGroup = {
   warehouseDepartureTime?: string | null;
   warehouseReturnTime?: string | null;
   isRemoved?: boolean;
+  /**
+   * L'ordine in lista non coincide più con la sequenza pianificata:
+   * i task aperti o compilati sono stati portati in cima.
+   */
+  executionPromoted?: boolean;
   tasks: SequenceSummaryEntry[];
 };
 
@@ -471,6 +481,11 @@ export function buildSequenceSummaryGroupsFromDriverAssignments(
       row.return_travel_time,
       workDate
     );
+    const liveTasks = [...sortedTasks].sort(compareLogisticsTasksByLiveSequence);
+    const latestTaskId = latestLogisticsExecutionTaskId(liveTasks);
+    const executionPromoted = liveTasks.some(
+      (task, index) => logisticsExecutionTaskKey(task) !== logisticsExecutionTaskKey(sortedTasks[index])
+    );
     groups.push({
       id: logisticsLaneStaffId(row.driver),
       driverId: row.driver.id,
@@ -481,7 +496,12 @@ export function buildSequenceSummaryGroupsFromDriverAssignments(
       warehouseDepartureTime: warehouseTimes.warehouseDepartureTime,
       warehouseReturnTime: warehouseTimes.warehouseReturnTime,
       isRemoved: row.driver.isRemoved === true,
-      tasks: sortedTasks.map((task, index) => mapTaskToSummaryEntry(task, index + 1, workDate)),
+      executionPromoted,
+      tasks: liveTasks.map((task, index) => ({
+        ...mapTaskToSummaryEntry(task, index + 1, workDate),
+        isLatestExecution:
+          latestTaskId != null && logisticsExecutionTaskKey(task) === latestTaskId,
+      })),
     });
   }
 

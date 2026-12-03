@@ -244,6 +244,7 @@ function filterContainersForOfficeScope(containersPayload: any): any {
 import { storageService } from "./services/storage-service";
 import * as workspaceFiles from "./services/workspace-files";
 import {
+  applyLogisticsActualExecutionOrder,
   hydrateTasksFromLogisticsContainers,
   recalculateLogisticsDriverTimes,
   recalculateLogisticsTimeline,
@@ -3745,13 +3746,17 @@ function parseAnagraficaTime(raw: string): string | null {
         await enrichLogisticsTimelineStructureKeys(timeline);
         await enrichLogisticsTimelineCustomerNotes(workDate, timeline);
         await enrichLogisticsTimelineExecutionStatus(timeline);
-        if (scheduleChanged) {
+        const executionOrderChanged = await applyLogisticsActualExecutionOrder(
+          timeline,
+          workDate
+        );
+        if (scheduleChanged || executionOrderChanged) {
           await workspaceFiles.saveLogisticsTimeline(
             workDate,
             timeline,
             false,
             "system",
-            "schedule_absorption_recalc"
+            executionOrderChanged ? "actual_execution_reorder" : "schedule_absorption_recalc"
           );
         }
       }
@@ -3763,7 +3768,7 @@ function parseAnagraficaTime(raw: string): string | null {
   });
 
   // GET /api/logistics-timeline/execution-status?date=YYYY-MM-DD
-  // Polling UI: solo lg_real_* / lg_paused da ADAM, senza ricalcolo timeline.
+  // Polling UI: stati Adam. Se l'ordine reale è cambiato, riscrive sequenza, travel e orari.
   app.get("/api/logistics-timeline/execution-status", async (req, res) => {
     try {
       const workDate = (req.query.date as string) || "";
@@ -3774,11 +3779,44 @@ function parseAnagraficaTime(raw: string): string | null {
         });
       }
 
-      const { loadLogisticsTimelineExecutionStatusByDate } = await import(
-        "./services/adam-logistics-execution-status-enrichment"
-      );
-      const statuses = await loadLogisticsTimelineExecutionStatusByDate(workDate);
-      res.json({ success: true, date: workDate, statuses });
+      const {
+        attachLogisticsExecutionStatusFields,
+        collectTimelineTaskIds,
+        loadAdamLogisticsExecutionStatusByTaskIds,
+        serializeLogisticsExecutionStatusMap,
+      } = await import("./services/adam-logistics-execution-status-enrichment");
+      const timeline = await workspaceFiles.loadLogisticsTimeline(workDate);
+      const taskIds = collectTimelineTaskIds(timeline);
+      if (!timeline || taskIds.length === 0) {
+        return res.json({ success: true, date: workDate, statuses: {}, scheduleUpdated: false });
+      }
+
+      const byTaskId = await loadAdamLogisticsExecutionStatusByTaskIds(taskIds);
+      for (const entry of timeline.drivers_assignments || []) {
+        for (const task of entry?.tasks || []) {
+          const taskId = Number(task?.task_id ?? task?.id);
+          if (!Number.isFinite(taskId)) continue;
+          attachLogisticsExecutionStatusFields(task, byTaskId.get(taskId));
+        }
+      }
+
+      const scheduleUpdated = await applyLogisticsActualExecutionOrder(timeline, workDate);
+      if (scheduleUpdated) {
+        await workspaceFiles.saveLogisticsTimeline(
+          workDate,
+          timeline,
+          false,
+          "system",
+          "actual_execution_reorder"
+        );
+      }
+
+      res.json({
+        success: true,
+        date: workDate,
+        statuses: serializeLogisticsExecutionStatusMap(byTaskId),
+        scheduleUpdated,
+      });
     } catch (error: any) {
       console.error("GET /api/logistics-timeline/execution-status:", error);
       res.status(500).json({ success: false, error: error.message });

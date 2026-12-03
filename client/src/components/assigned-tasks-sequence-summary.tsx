@@ -276,7 +276,8 @@ export default function AssignedTasksSequenceSummary({
           {groups.map((group) => {
             const isLoadOrder = loadOrderDriverIds.has(group.id);
             const displayedTasks = isLoadOrder ? [...group.tasks].reverse() : group.tasks;
-            const isGroupDragDisabled = isDragDisabled || isLoadOrder;
+            const isGroupDragDisabled =
+              isDragDisabled || isLoadOrder || group.executionPromoted === true;
             const itemIds = displayedTasks.map((entry) =>
               taskDndId("logistics", entry.taskId, group.id, "summary")
             );
@@ -438,6 +439,7 @@ export default function AssignedTasksSequenceSummary({
                                   isHighlighted,
                                   isMapFiltered,
                                   executionStatus: entry.executionStatus,
+                                  isLatestExecution: entry.isLatestExecution,
                                 }),
                                 !isGroupDragDisabled &&
                                   !isTimelineViolated &&

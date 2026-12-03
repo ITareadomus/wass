@@ -387,7 +387,8 @@ export default function LogisticsDriverSequenceSheet({
                       rowIndex % 2 === 1 && !statusColored && "bg-muted/20",
                       isTimelineViolated && "driver-sheet-row--violated",
                       executionSurfaceClass,
-                      statusColored && "text-white"
+                      statusColored && "text-white",
+                      entry.isLatestExecution && "task-latest-execution-outline"
                     )}
                     role={isTimelineViolated ? "button" : undefined}
                     tabIndex={isTimelineViolated ? 0 : undefined}

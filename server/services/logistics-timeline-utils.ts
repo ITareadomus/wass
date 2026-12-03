@@ -6,6 +6,9 @@ export {
   LOGISTICS_DEPOT_LAT,
   LOGISTICS_DEPOT_LNG,
 } from "../../shared/logistics-travel-estimate";
+import { isLogisticsRemovedLeftoverTask } from "../../shared/logistics-removed-leftover";
+import { reorderLogisticsTasksByActualExecution } from "../../shared/logistics-task-execution-status";
+import { isPastWorkDateServerGuardBlocked } from "../../shared/work-date-access";
 import {
   buildLogisticsScheduleForDriver,
   type LogisticsScheduleTaskInput,
@@ -331,6 +334,38 @@ export async function recalculateLogisticsDriverEntry(
   }
 
   return recalculateLogisticsDriverTimes(entry, workDate, priorityWindows);
+}
+
+/**
+ * Porta i task aperti o compilati in testa alla sequenza, nell'ordine reale,
+ * e ricalcola travel e orari. Le date passate in produzione non si riscrivono.
+ */
+export async function applyLogisticsActualExecutionOrder(
+  timeline: { drivers_assignments?: any[] },
+  workDate: string
+): Promise<boolean> {
+  if (isPastWorkDateServerGuardBlocked(workDate)) return false;
+  const entries = timeline.drivers_assignments;
+  if (!Array.isArray(entries)) return false;
+
+  let changed = false;
+  for (let i = 0; i < entries.length; i++) {
+    const entry = entries[i];
+    const tasks = Array.isArray(entry?.tasks) ? entry.tasks : [];
+    if (tasks.length < 2) continue;
+
+    const liveTasks = tasks.filter((task: any) => !isLogisticsRemovedLeftoverTask(task));
+    const leftoverTasks = tasks.filter((task: any) => isLogisticsRemovedLeftoverTask(task));
+    const liveNext = reorderLogisticsTasksByActualExecution(liveTasks);
+    const leftoverNext = reorderLogisticsTasksByActualExecution(leftoverTasks);
+    if (!liveNext.changed && !leftoverNext.changed) continue;
+
+    entry.tasks = [...liveNext.tasks, ...leftoverNext.tasks];
+    entries[i] = await recalculateLogisticsDriverEntry(entry, workDate);
+    changed = true;
+  }
+
+  return changed;
 }
 
 export function pruneEmptyLogisticsDriverAssignments(timeline: { drivers_assignments?: any[] }): void {

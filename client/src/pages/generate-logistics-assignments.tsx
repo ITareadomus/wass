@@ -962,6 +962,9 @@ export default function GenerateLogisticsAssignments() {
         return changed ? assignments : prev;
       });
     },
+    onScheduleUpdated: () => {
+      void loadLogisticsTimelineState(selectedDate, { preserveSchedule: true });
+    },
   });
 
   // TaskCard chiama window.reloadAllTasks dopo lock/unlock: senza questo hook

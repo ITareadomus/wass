@@ -51,7 +51,10 @@ import {
   pickLogisticsViolationFields,
   sumLogisticsTaskWorkedMinutes,
 } from "@shared/logistics-scheduling-constraints";
-import { pickLogisticsExecutionStatusFields } from "@shared/logistics-task-execution-status";
+import {
+  latestLogisticsExecutionTaskId,
+  pickLogisticsExecutionStatusFields,
+} from "@shared/logistics-task-execution-status";
 import { estimateLogisticsReturnToDepotMinutes } from "@shared/logistics-travel-estimate";
 import {
   AlertDialog,
@@ -2095,6 +2098,7 @@ export default function LogisticsTimelineView({
                   if (Number.isFinite(tid)) rawByTaskId.set(tid, rt);
                 }
                 const tasks = rawTasks.map((t) => timelineTaskToTask(t, driver.id));
+                const latestExecutionTaskId = latestLogisticsExecutionTaskId(tasks);
                 const hi = highlightedIdsForDriverTasks(tasks, searchTask);
                 const driverRowDisplayLabel = getDriverRowDisplayLabel(driver);
                 const driverPlate = getDriverPlate(driver);
@@ -2485,6 +2489,7 @@ export default function LogisticsTimelineView({
                                         : MIN_TIMELINE_TASK_WIDTH_PX
                                     }
                                     operationsScope="logistics"
+                                    latestExecution={String(task.id) === latestExecutionTaskId}
                                     multiSelectContext={timelineCardMultiSelect}
                                     isHighlighted={hi.has(String(task.id))}
                                     timelineRowStaffDisplayLabel={driverRowDisplayLabel}

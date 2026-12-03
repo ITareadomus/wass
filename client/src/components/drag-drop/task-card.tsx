@@ -455,6 +455,8 @@ export interface TaskCardProps {
   showExecutionStatusColors?: boolean;
   /** Livello triade del cleaner della riga, già risolto in timeline. */
   cleanerTriade?: CleanerTriadeLevel | null;
+  /** Logistica: ultimo task aperto o compilato di questo autista. */
+  latestExecution?: boolean;
 }
 
 function getTaskMapMarkerId(task: Task): string {
@@ -639,6 +641,7 @@ export default function TaskCard({
   onLogisticsTimelineMutated,
   showExecutionStatusColors,
   cleanerTriade,
+  latestExecution = false,
 }: TaskCardProps) {
   const effectiveWorkDate = workDate || getSelectedWorkDateForScope(operationsScope);
   console.log('🔧 TaskCard render - isReadOnly:', isReadOnly, 'for task:', task.name);
@@ -3869,6 +3872,7 @@ const valueFieldClass = (editable: boolean, manual: boolean) =>
                       showCompactAdamTimelineUi ? "px-1 py-0" : "flex items-center px-2 py-1",
                       isSelected && isMultiSelectMode && "z-[1] ring-2 ring-sky-500 ring-inset",
                       isOverdue && timelineViolationVisible && "task-violation-outline",
+                      latestExecution && "task-latest-execution-outline",
                       triadeMismatch && "task-triade-mismatch-outline",
                       isInTimeline &&
                         executionColorsEnabled &&
