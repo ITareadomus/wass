@@ -911,9 +911,8 @@ export async function syncTimelineAssignmentsFromAdam(
     );
     const initiallySelected = new Set(selectedById.keys());
 
-    // Ogni riga ADAM entra nello specchio, anche se la tipologia non è gestita da WASS
-    // e il cleaner non è ancora convocato: accendere la giornata deve riportare il task
-    // sul cleaner di ADAM, non lasciarlo dove è stato spostato in WASS.
+    // I task enable_wass_readonly restano nello specchio solo per aggiornare chi è già
+    // convocato. Non convocano nessuno: un cleaner con solo task non gestiti non entra.
     const skippedReadonlyTaskIds: number[] = [];
     const adamRows = allAdamRows;
     const referencedUserIds = adamRows.flatMap((row) => [
@@ -1042,13 +1041,15 @@ export async function syncTimelineAssignmentsFromAdam(
       }
     }
 
-    // Auto-convocazione solo del personale con ruolo cleaner.
+    // Auto-convocazione solo del personale con ruolo cleaner, e solo per task gestiti.
+    // Un task enable_wass_readonly non aggiunge il suo cleaner alla convocazione.
     const neededCleanerIds = normalizeIdSet(
-      adamRows.flatMap((row) =>
-        row.primaryCleanerId && cleanerRoleUserIds.has(row.primaryCleanerId)
+      adamRows.flatMap((row) => {
+        if (row.enableWassReadonly) return [];
+        return row.primaryCleanerId && cleanerRoleUserIds.has(row.primaryCleanerId)
           ? [row.primaryCleanerId, ...row.secondaryCleanerIds]
-          : row.secondaryCleanerIds.filter((id) => cleanerRoleUserIds.has(id))
-      )
+          : row.secondaryCleanerIds.filter((id) => cleanerRoleUserIds.has(id));
+      })
     );
     const missingCleanerIds = neededCleanerIds.filter((id) => !selectedById.has(id));
     if (missingCleanerIds.length > 0) {
@@ -1235,20 +1236,28 @@ export async function syncTimelineAssignmentsFromAdam(
       });
 
     for (const row of assignedAdamRows) {
+      if (
+        row.enableWassReadonly &&
+        (row.primaryCleanerId == null || !selectedById.has(row.primaryCleanerId))
+      ) {
+        skippedReadonlyTaskIds.push(row.task_id);
+        continue;
+      }
       const current = currentByTask.get(row.task_id);
       const existingTask =
         current?.task || containerTaskById.get(row.task_id) || null;
       const taskPayload = buildTaskFromAdam(row, existingTask || undefined);
-      // Su readonly nessuna convocazione: i collaboratori ADAM entrano solo se già in roster.
+      // Su readonly nessuna convocazione: entra solo chi è già in roster.
       const collaboratorIds = normalizeIdSet([
         row.primaryCleanerId,
         ...row.secondaryCleanerIds,
       ]).filter(
-        (cleanerId) =>
-          !row.enableWassReadonly ||
-          cleanerId === row.primaryCleanerId ||
-          selectedById.has(cleanerId)
+        (cleanerId) => !row.enableWassReadonly || selectedById.has(cleanerId)
       );
+      if (collaboratorIds.length === 0) {
+        skippedReadonlyTaskIds.push(row.task_id);
+        continue;
+      }
       const collabCount = Math.max(1, collaboratorIds.length);
       // ADAM duration is the apartment total. Never reconstruct base as
       // cleaning_time * collaborator count: a prior APT refresh may have
