@@ -43,6 +43,7 @@ interface AssignedTasksSequenceSummaryProps {
   draggingOverDriverId?: number | null;
   activeDragDriverId?: number | null;
   lastValidDragIndex?: number | null;
+  onReorderQueue?: (driverId: number) => void;
 }
 
 function DndSummaryTaskItem({
@@ -175,6 +176,7 @@ export default function AssignedTasksSequenceSummary({
   draggingOverDriverId = null,
   activeDragDriverId = null,
   lastValidDragIndex = null,
+  onReorderQueue,
 }: AssignedTasksSequenceSummaryProps) {
   const [customerNoteDialog, setCustomerNoteDialog] = useState<{
     open: boolean;
@@ -360,6 +362,20 @@ export default function AssignedTasksSequenceSummary({
                         </Button>
                       </Link>
                     )}
+                    {onReorderQueue && group.tasks.length > 1 && !group.isRemoved ? (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        disabled={isDragDisabled}
+                        className="h-7 w-7 shrink-0 border-2 border-custom-blue p-0"
+                        aria-label="Riordina la coda"
+                        title="Riordina la coda. Il giro si ricalcola quando chiudi."
+                        onClick={() => onReorderQueue(group.id)}
+                      >
+                        <ListOrdered className="h-3.5 w-3.5" aria-hidden />
+                      </Button>
+                    ) : null}
                     <Button
                       type="button"
                       variant="outline"

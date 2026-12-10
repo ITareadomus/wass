@@ -20,6 +20,7 @@ import { Switch } from "@/components/ui/switch";
 import { CleanerTriadMark, type CleanerTriadeLevel } from "@/components/triad-mark";
 import { setTriadeEnabledCache } from "@/lib/triade-enabled";
 import { setAlgorithmAssignEnabledCache } from "@/lib/algorithm-assign-enabled";
+import { setPassaggioConsegneEnabledCache } from "@/lib/passaggio-consegne-enabled";
 
 interface Client {
   client_id: number;
@@ -74,6 +75,7 @@ interface SettingsData {
   key_registry_exceptions: number[];
   triade_enabled: boolean;
   algorithm_assign_enabled: boolean;
+  passaggio_consegne_enabled: boolean;
   operation_base_minutes: Record<string, number>;
 }
 
@@ -128,6 +130,7 @@ function withSettingsDefaults(data: Partial<SettingsData>): SettingsData {
     key_registry_exceptions: data.key_registry_exceptions ?? [],
     triade_enabled: data.triade_enabled !== false,
     algorithm_assign_enabled: data.algorithm_assign_enabled !== false,
+    passaggio_consegne_enabled: data.passaggio_consegne_enabled === true,
     operation_base_minutes: normalizeOperationBaseMinutes(data.operation_base_minutes),
   };
 }
@@ -238,6 +241,7 @@ export default function SystemSettings() {
       if (response.ok) {
         setTriadeEnabledCache(settings.triade_enabled);
         setAlgorithmAssignEnabledCache(settings.algorithm_assign_enabled);
+        setPassaggioConsegneEnabledCache(settings.passaggio_consegne_enabled);
         toast({
           title: "Impostazioni salvate",
           description: "Le modifiche sono state salvate con successo",
@@ -979,7 +983,26 @@ export default function SystemSettings() {
             </CardContent>
           </Card>
           </TabsContent>
-          <TabsContent value="chiavi">
+          <TabsContent value="chiavi" className="space-y-4">
+          <Card>
+            <CardHeader>
+              <CardTitle className="text-lg">Passaggio di consegne</CardTitle>
+            </CardHeader>
+            <CardContent>
+              <div className="flex items-center justify-between gap-4">
+                <Label htmlFor="passaggio-consegne-enabled" className="text-sm">
+                  Passaggio di consegne attivo
+                </Label>
+                <Switch
+                  id="passaggio-consegne-enabled"
+                  checked={settings.passaggio_consegne_enabled}
+                  onCheckedChange={(checked) =>
+                    setSettings((prev) => (prev ? { ...prev, passaggio_consegne_enabled: checked } : prev))
+                  }
+                />
+              </div>
+            </CardContent>
+          </Card>
           <Card>
             <CardHeader>
               <CardTitle className="text-lg">Registro chiavi</CardTitle>

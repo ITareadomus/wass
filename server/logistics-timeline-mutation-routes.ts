@@ -521,6 +521,82 @@ export function registerLogisticsTimelineMutationRoutes(app: Express, deps: Deps
     }
   });
 
+  app.post("/api/set-logistics-timeline-order", async (req, res) => {
+    try {
+      const { date, driverId, taskIds, modified_by } = req.body;
+      const workDate = date || format(new Date(), "yyyy-MM-dd");
+      const orderedIds = Array.isArray(taskIds) ? taskIds.map((id: unknown) => String(id)) : [];
+      if (orderedIds.length === 0) {
+        return res.status(400).json({ success: false, message: "Ordine vuoto" });
+      }
+      let timelineData: any = await workspaceFiles.loadLogisticsTimeline(workDate);
+      if (!timelineData) {
+        return res.status(404).json({ success: false, message: "Timeline non trovata" });
+      }
+      const lane = resolveLogisticsLaneStaffId(Number(driverId));
+      const driverEntry = timelineData.drivers_assignments.find(
+        (d: any) => Number(d.driver?.id) === lane.driverId
+      );
+      if (!driverEntry) {
+        return res.status(404).json({ success: false, message: "Driver non trovato" });
+      }
+      const leftoverTasks = driverEntry.tasks.filter((task: any) => isLogisticsRemovedLeftoverTask(task));
+      const liveTasks = driverEntry.tasks.filter((task: any) => !isLogisticsRemovedLeftoverTask(task));
+      const laneTasks = lane.leftoverLane ? leftoverTasks : liveTasks;
+      const otherTasks = lane.leftoverLane ? liveTasks : leftoverTasks;
+      if (orderedIds.length !== laneTasks.length) {
+        return res.status(400).json({ success: false, message: "L'ordine non corrisponde alle task del driver" });
+      }
+      const byId = new Map<string, any>(laneTasks.map((task: any) => [String(task.task_id), task]));
+      if (orderedIds.some((id: string) => !byId.has(id)) || new Set(orderedIds).size !== orderedIds.length) {
+        return res.status(400).json({ success: false, message: "Task mancanti nell'ordine" });
+      }
+      for (let index = 0; index < laneTasks.length; index += 1) {
+        const task = laneTasks[index];
+        if (Boolean(task?.is_finished) && String(task.task_id) !== orderedIds[index]) {
+          return res.status(423).json({
+            success: false,
+            error: "TASK_FINISHED",
+            message: "Una task già completata non si può spostare",
+          });
+        }
+      }
+      const nextLane = orderedIds.map((id: string) => byId.get(id));
+      driverEntry.tasks = lane.leftoverLane ? [...otherTasks, ...nextLane] : [...nextLane, ...otherTasks];
+      driverEntry.tasks.forEach((task: any, index: number) => {
+        task.sequence = index + 1;
+        task.followup = index > 0;
+        task.manually_moved = true;
+      });
+      try {
+        await recalculateLogisticsDriverEntry(driverEntry, workDate);
+      } catch {
+        driverEntry.tasks.forEach((task: any, index: number) => {
+          task.sequence = index + 1;
+          task.followup = index > 0;
+        });
+      }
+      const modifyingUser = modified_by || getCurrentUsername(req);
+      timelineData.metadata = timelineData.metadata || {};
+      timelineData.metadata.last_updated = getRomeTimestamp();
+      timelineData.metadata.date = workDate;
+      timelineData.meta = timelineData.meta || {};
+      timelineData.meta.total_drivers = timelineData.drivers_assignments.length;
+      timelineData.meta.assigned_tasks = timelineData.drivers_assignments.reduce(
+        (sum: number, row: any) => sum + (row.tasks?.length || 0),
+        0
+      );
+      timelineData.meta.used_drivers = timelineData.drivers_assignments.filter(
+        (row: any) => (row.tasks?.length || 0) > 0
+      ).length;
+      await workspaceFiles.saveLogisticsTimeline(workDate, timelineData, false, modifyingUser, "task_reordered_same_driver");
+      res.json({ success: true });
+    } catch (error: any) {
+      console.error("set-logistics-timeline-order:", error);
+      res.status(500).json({ success: false, error: error.message });
+    }
+  });
+
   app.post("/api/move-task-between-drivers", async (req, res) => {
     try {
       const { taskId, logisticCode, sourceDriverId, destDriverId, destIndex, date, modified_by } = req.body;

@@ -3,6 +3,84 @@ import { query } from "../../shared/pg-db";
 const ASSIGNMENT_REASONS = ["preassigned_enable_wass", "preassigned_enable_wass_readonly"];
 
 /**
+ * I task bloccati e quelli già preassegnati da ADAM restano sul cleaner della
+ * giornata housekeeping. Non rientrano nei contenitori della prova.
+ */
+export async function pinAlgTestProtectedTasks(workDate: string): Promise<number> {
+  const columns = await query(
+    `
+      SELECT column_name
+      FROM information_schema.columns
+      WHERE table_schema = 'public'
+        AND table_name = 'alg_test_assignments'
+        AND column_name <> 'id'
+      ORDER BY ordinal_position
+    `,
+  );
+  const names = columns.rows
+    .map((row) => String(row.column_name || ""))
+    .filter((name) => /^[a-z_][a-z0-9_]*$/i.test(name));
+  if (!names.includes("task_id") || !names.includes("work_date") || !names.includes("scope")) return 0;
+
+  const insertList = names.map((name) => `"${name}"`).join(", ");
+  const selectList = names
+    .map((name) => (name === "scope" ? `'alg-test'` : `a."${name}"`))
+    .join(", ");
+  const inserted = await query(
+    `
+      INSERT INTO alg_test_assignments (${insertList})
+      SELECT ${selectList}
+      FROM daily_assignments_current a
+      WHERE a.work_date = $1::date
+        AND (a.scope = 'housekeeping' OR a.scope IS NULL)
+        AND (
+          COALESCE(a.reasons, ARRAY[]::text[]) && $2::text[]
+          OR EXISTS (
+            SELECT 1
+            FROM daily_task_locks l
+            WHERE l.work_date = a.work_date
+              AND l.task_id = a.task_id::int
+              AND l.locked = true
+          )
+        )
+        AND NOT EXISTS (
+          SELECT 1
+          FROM alg_test_assignments t
+          WHERE t.work_date = a.work_date
+            AND t.task_id = a.task_id
+        )
+    `,
+    [workDate, ASSIGNMENT_REASONS],
+  );
+
+  await query(
+    `
+      DELETE FROM alg_test_containers c
+      WHERE c.work_date = $1::date
+        AND EXISTS (
+          SELECT 1
+          FROM alg_test_assignments a
+          WHERE a.work_date = c.work_date
+            AND a.task_id = c.task_id
+            AND (
+              COALESCE(a.reasons, ARRAY[]::text[]) && $2::text[]
+              OR EXISTS (
+                SELECT 1
+                FROM daily_task_locks l
+                WHERE l.work_date = a.work_date
+                  AND l.task_id = a.task_id::int
+                  AND l.locked = true
+              )
+            )
+        )
+    `,
+    [workDate, ASSIGNMENT_REASONS],
+  );
+
+  return inserted.rowCount ?? 0;
+}
+
+/**
  * Contenitori della prova algoritmo: copia su PostgreSQL dei task della giornata
  * housekeeping, anche di un giorno passato. Il cleaner dell'assegnazione non viene copiato.
  */

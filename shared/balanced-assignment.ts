@@ -54,6 +54,8 @@ export interface BalancedCleaner {
   endMin: number;
   fixedCount: number;
   fixedWorkMin: number;
+  /** Orari già occupati da task bloccati o preassegnati. Non si sovrappongono. */
+  fixedBlocks?: Array<{ startMin: number; endMin: number; lat: number; lng: number }>;
   fixedHasLongOt: boolean;
   fixedHasAnyOt: boolean;
   anchor: { lat: number; lng: number; endMin: number } | null;
@@ -302,28 +304,43 @@ function simulateOrder(
   let prev: { lat: number; lng: number } | null = cleaner.anchor ? { lat: cleaner.anchor.lat, lng: cleaner.anchor.lng } : null;
   const legs: number[] = [];
   const checkinFirst = checkinBeatsCheckout(settings);
+  const fixedBlocks = [...(cleaner.fixedBlocks ?? [])].sort((a, b) => a.startMin - b.startMin);
 
   for (const task of order) {
     const pair = pairViolations(cleaner, task, input, rank);
     addLists(costs.hard, pair.hard);
     addLists(costs.soft, pair.soft);
-    const travel = prev ? travelMinutes(prev, task) : 0;
+    let travel = prev ? travelMinutes(prev, task) : 0;
+    let from: { lat: number; lng: number } | null = prev;
+    const place = (fromPoint: { lat: number; lng: number } | null, afterMin: number) => {
+      const leg = fromPoint ? travelMinutes(fromPoint, task) : 0;
+      const arrival = afterMin + leg;
+      let start = arrival;
+      if (settings.checkout !== "off" && task.checkoutMin != null && arrival < task.checkoutMin) {
+        const waited = task.checkoutMin;
+        const missesIfWait = task.checkinMin != null && waited + task.cleaningMin > task.checkinMin;
+        if (!(missesIfWait && checkinFirst)) start = waited;
+      }
+      return { leg, start, end: start + task.cleaningMin };
+    };
+    let placed = place(from, cursor);
+    for (let guard = 0; guard < fixedBlocks.length + 1; guard += 1) {
+      const hit = fixedBlocks.find((block) => placed.start < block.endMin && placed.end > block.startMin);
+      if (!hit) break;
+      from = hit;
+      placed = place(hit, hit.endMin);
+    }
+    travel = placed.leg;
+    const start = placed.start;
+    const end = placed.end;
+    const arrival = cursor + (prev ? travelMinutes(prev, task) : 0);
+    let checkoutEarly = 0;
+    if (settings.checkout !== "off" && task.checkoutMin != null && arrival < task.checkoutMin && start < task.checkoutMin) {
+      checkoutEarly = task.checkoutMin - arrival;
+    }
     legs.push(travel);
     travelSum += travel;
     cleaning += task.cleaningMin;
-    const arrival = cursor + travel;
-    let start = arrival;
-    let checkoutEarly = 0;
-    if (settings.checkout !== "off" && task.checkoutMin != null && arrival < task.checkoutMin) {
-      const waited = task.checkoutMin;
-      const missesIfWait = task.checkinMin != null && waited + task.cleaningMin > task.checkinMin;
-      if (missesIfWait && checkinFirst) {
-        checkoutEarly = task.checkoutMin - arrival;
-      } else {
-        start = waited;
-      }
-    }
-    const end = start + task.cleaningMin;
     const codes = pair.codes.slice();
     if (checkoutEarly > 0) {
       addRankCost(costs.hard, costs.soft, rank, "checkout", settings.checkout, checkoutEarly);

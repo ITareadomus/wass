@@ -26,6 +26,58 @@ function rememberAptCode(logisticCode: number, value: string | null) {
   aptCodeCache.set(logisticCode, { value, expiresAt: Date.now() + CACHE_TTL_MS });
 }
 
+export type ActiveStructureStreet = {
+  logisticCode: string;
+  address: string;
+  alias: string;
+  premium: boolean;
+};
+
+function isPremiumFlag(value: unknown): boolean {
+  return value === true || value === 1 || value === "1";
+}
+
+/** Codici ADAM attivi, con via e alias cliente. Solo `app_structures.active = 1`. */
+export async function listActiveStructureStreets(): Promise<ActiveStructureStreet[]> {
+  const connection = await mysql.createConnection({
+    host: databaseConfig.mysql.host,
+    port: databaseConfig.mysql.port,
+    user: databaseConfig.mysql.user,
+    password: databaseConfig.mysql.password,
+    database: databaseConfig.mysql.database,
+  });
+  try {
+    const [rows] = await connection.execute(
+      `SELECT s.logistic_code, s.address1, s.premium, c.alias AS customer_alias
+       FROM app_structures s
+       LEFT JOIN app_customers c ON c.id = s.customer_id
+       WHERE s.active = 1
+       ORDER BY s.id DESC`
+    );
+    const byCode = new Map<string, { address: string; alias: string; premium: boolean }>();
+    for (const row of rows as Array<{ logistic_code?: unknown; address1?: unknown; customer_alias?: unknown; premium?: unknown }>) {
+      const code = String(row.logistic_code ?? "").trim();
+      if (!code || code === "0") continue;
+      const address = row.address1 != null ? String(row.address1).trim() : "";
+      const alias = row.customer_alias != null ? String(row.customer_alias).trim() : "";
+      const premium = isPremiumFlag(row.premium);
+      const current = byCode.get(code);
+      if (!current) {
+        byCode.set(code, { address, alias, premium });
+        continue;
+      }
+      if (!current.address && address) current.address = address;
+      if (!current.alias && alias) current.alias = alias;
+      if (premium) current.premium = true;
+    }
+    return [...byCode.entries()]
+      .map(([logisticCode, detail]) => ({ logisticCode, address: detail.address, alias: detail.alias, premium: detail.premium }))
+      .sort((left, right) => left.logisticCode.localeCompare(right.logisticCode, "it", { numeric: true }));
+  } finally {
+    await connection.end();
+  }
+}
+
 /**
  * Attacca `app_structures.apt_code` alle task, risolto via `logistic_code`.
  * Non persiste il valore: lo rilegge da ADAM a ogni miss di cache.

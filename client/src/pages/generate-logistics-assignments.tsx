@@ -8,6 +8,7 @@ import PriorityColumn from "@/components/drag-drop/priority-column";
 import TaskCardDragOverlay from "@/components/drag-drop/task-card-drag-overlay";
 import AssignedTasksSequenceSummary from "@/components/assigned-tasks-sequence-summary";
 import LogisticsTimelineView from "@/components/timeline/logistics-timeline-view";
+import { LogisticsQueueReorderDialog } from "@/components/timeline/logistics-queue-reorder-dialog";
 import MapSection from "@/components/map/map-section";
 import type { TaskType } from "@shared/schema";
 import {
@@ -15,7 +16,7 @@ import {
   pickLogisticsExecutionStatusFields,
 } from "@shared/logistics-task-execution-status";
 import { useLogisticsExecutionStatusPoll } from "@/hooks/use-logistics-execution-status-poll";
-import { isWorkDateHistoricallyLocked } from "@shared/work-date-access";
+import { isWorkDateHistoricallyLocked, isWorkDateInPast } from "@shared/work-date-access";
 import {
   bindLogisticsProgramPoll,
   markLogisticsProgramCatchupDone,
@@ -28,6 +29,7 @@ import {
   writeLogisticsAdamSyncHistory,
 } from "@/lib/logistics-adam-sync-history";
 import { ensureProgramPollClock, flushProgramPollTick } from "@/lib/program-poll-clock";
+import { PassaggioConsegneButton } from "@/components/passaggio-consegne-dialog";
 import {
   CalendarIcon,
   KeyRound,
@@ -676,6 +678,7 @@ export default function GenerateLogisticsAssignments() {
   >([]);
   const [isLoadingDragDrop, setIsLoadingDragDrop] = useState(false);
   const [isDraggingTimelineTask, setIsDraggingTimelineTask] = useState(false);
+  const [queueReorderDriverId, setQueueReorderDriverId] = useState<number | null>(null);
   const [draggingOverDriverId, setDraggingOverDriverId] = useState<number | null>(null);
   /** Nasconde i containers anche se restano task non locked. Il resoconto resta visibile. */
   const [containersManuallyCollapsed, setContainersManuallyCollapsed] = useState(false);
@@ -1018,6 +1021,16 @@ export default function GenerateLogisticsAssignments() {
         const metadataOk = timeline.metadata?.date === dateStr;
 
         if (hasTimelineWork && metadataOk) {
+          setLogisticsLoaderKind("load-tasks");
+          setExtractionStep("Caricamento task nei contenitori...");
+          await loadLogisticsContainers(date);
+          await loadLogisticsTimelineState(date, { preserveSchedule: true });
+          setExtractionStep("Dati caricati!");
+          await new Promise((resolve) => setTimeout(resolve, 100));
+          return;
+        }
+
+        if (isWorkDateInPast(date)) {
           setLogisticsLoaderKind("load-tasks");
           setExtractionStep("Caricamento task nei contenitori...");
           await loadLogisticsContainers(date);
@@ -1567,6 +1580,20 @@ export default function GenerateLogisticsAssignments() {
     return ordered;
   }, [displayedDriversAssignments, displayedDrivers, selectedDate]);
 
+  const queueReorderDriver = useMemo(() => {
+    if (queueReorderDriverId == null) return null;
+    const row = displayedDriversAssignments.find(
+      (entry) => logisticsLaneStaffId(entry.driver) === queueReorderDriverId,
+    );
+    if (!row) return null;
+    const group = sequenceSummaryGroups.find((item) => item.id === queueReorderDriverId);
+    return {
+      id: queueReorderDriverId,
+      label: group?.label || `Autista ${queueReorderDriverId}`,
+      tasks: row.tasks || [],
+    };
+  }, [queueReorderDriverId, displayedDriversAssignments, sequenceSummaryGroups]);
+
   const allTasksWithAssignments = useMemo(() => {
     const timelineTasks: TaskType[] = [];
     for (const row of displayedDriversAssignments) {
@@ -2000,31 +2027,34 @@ export default function GenerateLogisticsAssignments() {
               <h1 className="flex items-center gap-2 text-[25px] font-bold text-foreground">
                 Assegnazioni Logistica del
               </h1>
-              <Popover>
-                <PopoverTrigger asChild>
-                  <Button
-                    variant="outline"
-                    className={cn(
-                      "justify-start border-2 border-custom-blue text-left text-[13px] font-normal [background-clip:unset] [-webkit-background-clip:unset]",
-                      !selectedDate && "text-muted-foreground"
-                    )}
-                    data-testid="button-logistics-work-date"
-                    data-viewer-allow=""
-                  >
-                    <CalendarIcon className="mr-2 h-4 w-4" />
-                    {selectedDate ? format(selectedDate, "dd/MM/yyyy", { locale: it }) : <span>Seleziona data</span>}
-                  </Button>
-                </PopoverTrigger>
-                <PopoverContent className="w-auto p-0" align="start" data-viewer-allow="">
-                  <Calendar
-                    mode="single"
-                    selected={selectedDate}
-                    onSelect={handleDateSelect}
-                    initialFocus
-                    locale={it}
-                  />
-                </PopoverContent>
-              </Popover>
+              <div className="flex items-center gap-2">
+                <Popover>
+                  <PopoverTrigger asChild>
+                    <Button
+                      variant="outline"
+                      className={cn(
+                        "justify-start border-2 border-custom-blue text-left text-[13px] font-normal [background-clip:unset] [-webkit-background-clip:unset]",
+                        !selectedDate && "text-muted-foreground"
+                      )}
+                      data-testid="button-logistics-work-date"
+                      data-viewer-allow=""
+                    >
+                      <CalendarIcon className="mr-2 h-4 w-4" />
+                      {selectedDate ? format(selectedDate, "dd/MM/yyyy", { locale: it }) : <span>Seleziona data</span>}
+                    </Button>
+                  </PopoverTrigger>
+                  <PopoverContent className="w-auto p-0" align="start" data-viewer-allow="">
+                    <Calendar
+                      mode="single"
+                      selected={selectedDate}
+                      onSelect={handleDateSelect}
+                      initialFocus
+                      locale={it}
+                    />
+                  </PopoverContent>
+                </Popover>
+                <PassaggioConsegneButton workDate={selectedDate} />
+              </div>
             </div>
             <div className="flex flex-wrap items-center gap-3">
               <Link
@@ -2403,6 +2433,18 @@ export default function GenerateLogisticsAssignments() {
             draggingOverDriverId={draggingOverDriverId}
             activeDragDriverId={activeDragDriverId}
             lastValidDragIndex={lastValidDragIndex}
+            onReorderQueue={
+              isTimelineReadOnly || isHypothesisPreview ? undefined : setQueueReorderDriverId
+            }
+          />
+          <LogisticsQueueReorderDialog
+            open={queueReorderDriver != null}
+            onOpenChange={(open) => {
+              if (!open) setQueueReorderDriverId(null);
+            }}
+            workDate={format(selectedDate, "yyyy-MM-dd")}
+            drivers={queueReorderDriver ? [queueReorderDriver] : []}
+            onSaved={reloadLogisticsPage}
           />
           <DndRemoveZone
             scope="logistics"

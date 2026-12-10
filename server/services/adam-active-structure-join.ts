@@ -3,8 +3,8 @@
  * i campi appartamento (indirizzo, coordinate, premium, …) escono dalla
  * struttura con active = 1, ma solo se ha coordinate utilizzabili.
  * Se quella agganciata al task è già attiva, resta lei.
- * Se la struttura attiva non ha coordinate, si tiene la struttura del task:
- * altrimenti il filtro lat/lng esclude il task e il sync ADAM non lo aggiorna.
+ * Se nessuna struttura attiva ha coordinate, si tiene la struttura del task.
+ * Il task entra in WASS anche senza latitudine e longitudine: non compare solo sulla mappa.
  */
 export const ADAM_ACTIVE_STRUCTURE_JOIN_FROM_HOUSEKEEPING = `
 JOIN app_structures linked ON linked.id = h.structure_id

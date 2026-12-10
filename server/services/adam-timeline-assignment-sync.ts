@@ -323,9 +323,6 @@ async function fetchAdamAssignmentsForDate(
           AND (
             (
               h.checkout = ?
-              AND s.lat IS NOT NULL AND s.lng IS NOT NULL
-              AND s.lat != '' AND s.lng != ''
-              AND s.lat != '0' AND s.lng != '0'
               ${officeFilter}
             )
             ${extraIdClause}

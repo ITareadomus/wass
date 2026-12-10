@@ -51,6 +51,8 @@ type PythonRecalcTask = {
   checkin_time?: string | null;
   checkin_date?: string | null;
   priority?: string | null;
+  reasons?: string[] | null;
+  locked?: boolean;
 };
 
 async function loadPythonPriorityWindowsFromAppSettings(): Promise<Record<string, { start_min: number }> | null> {
@@ -128,6 +130,18 @@ async function recalculateCleanerTimesViaPython(cleanerData: any): Promise<any> 
   });
 }
 
+function toPgClock(value: unknown): string | null {
+  if (value == null || value === "") return null;
+  const match = String(value).trim().match(/^(\d+):(\d{2})(?::(\d{2}))?/);
+  if (!match) return null;
+  const hours = Number(match[1]);
+  const minutes = Number(match[2]);
+  const seconds = Number(match[3] ?? "0");
+  if (!Number.isFinite(hours) || !Number.isFinite(minutes) || minutes > 59 || seconds > 59) return null;
+  if (hours >= 24 || hours < 0) return "23:59:00";
+  return `${String(hours).padStart(2, "0")}:${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`;
+}
+
 async function recalculateAffectedCleaners(
   client: any,
   workDate: string,
@@ -143,7 +157,14 @@ async function recalculateAffectedCleaners(
       `SELECT dac.task_id, dac.logistic_code, dac.cleaner_id,
               dac.sequence, dac.cleaning_time, dac.address, dac.lat, dac.lng,
               dac.start_time, dac.end_time, dac.travel_time,
-              dac.checkout_time, dac.checkin_time, dac.checkin_date, dac.priority
+              dac.checkout_time, dac.checkin_time, dac.checkin_date, dac.priority,
+              dac.reasons,
+              EXISTS (
+                SELECT 1 FROM daily_task_locks l
+                WHERE l.work_date = dac.work_date
+                  AND l.task_id = dac.task_id::int
+                  AND l.locked = true
+              ) AS locked
        FROM ${assignmentsTable} dac
        LEFT JOIN optimizer.optimizer_assignment oa
          ON oa.task_id = dac.task_id
@@ -186,13 +207,30 @@ async function recalculateAffectedCleaners(
         checkin_time: r.checkin_time ?? null,
         checkin_date: r.checkin_date ?? null,
         priority: r.priority ?? null,
+        reasons: (Array.isArray(r.reasons) ? r.reasons.map((reason: unknown) => String(reason)) : []).filter((reason: string) =>
+          reason === "preassigned_enable_wass_readonly"
+          || (assignmentsTable === "alg_test_assignments" && reason === "preassigned_enable_wass"),
+        ),
+        locked: r.locked === true,
       })),
     };
+    const protectedTaskIds = new Set(
+      tasksResult.rows
+        .filter((row: any) => {
+          const reasons = Array.isArray(row.reasons) ? row.reasons.map((reason: unknown) => String(reason)) : [];
+          return row.locked === true
+            || reasons.includes("preassigned_enable_wass_readonly")
+            || (assignmentsTable === "alg_test_assignments" && reasons.includes("preassigned_enable_wass"));
+        })
+        .map((row: any) => Number(row.task_id))
+        .filter((id: number) => Number.isFinite(id)),
+    );
 
     const updatedCleanerData = await recalculateCleanerTimesViaPython(cleanerData);
     const recalculatedTasks = Array.isArray(updatedCleanerData?.tasks) ? updatedCleanerData.tasks : [];
 
     for (const t of recalculatedTasks) {
+      if (protectedTaskIds.has(Number(t.task_id))) continue;
       if (t._checkin_violated) {
         violations.push({
           taskId: Number(t.task_id),
@@ -228,12 +266,30 @@ async function recalculateAffectedCleaners(
       const task = orderedTasks[i];
       const newSeq = i + 1;
       const followup = newSeq > 1;
-      await client.query(
-        `UPDATE ${assignmentsTable}
-         SET start_time = $1, end_time = $2, travel_time = $3, sequence = $4, followup = $5
-         WHERE work_date = $6 AND cleaner_id = $7 AND task_id = $8`,
-        [task.start_time, task.end_time, task.travel_time, newSeq, followup, workDate, cleanerId, task.task_id]
-      );
+      if (protectedTaskIds.has(Number(task.task_id))) continue;
+      const startTime = toPgClock(task.start_time);
+      const endTime = toPgClock(task.end_time);
+      if (String(task.end_time ?? "") !== (endTime ?? "") && Number(String(task.end_time ?? "").split(":")[0]) >= 24) {
+        console.warn(
+          `[applyToProduction] Orario ${task.end_time} oltre mezzanotte sulla task ${task.task_id}, riportato a ${endTime}`
+        );
+      }
+      await client.query("SAVEPOINT recalc_task_time");
+      try {
+        await client.query(
+          `UPDATE ${assignmentsTable}
+           SET start_time = $1, end_time = $2, travel_time = $3, sequence = $4, followup = $5
+           WHERE work_date = $6 AND cleaner_id = $7 AND task_id = $8`,
+          [startTime, endTime, task.travel_time, newSeq, followup, workDate, cleanerId, task.task_id]
+        );
+        await client.query("RELEASE SAVEPOINT recalc_task_time");
+      } catch (timeError: any) {
+        await client.query("ROLLBACK TO SAVEPOINT recalc_task_time");
+        await client.query("RELEASE SAVEPOINT recalc_task_time");
+        console.warn(
+          `[applyToProduction] Orario non salvato per la task ${task.task_id}: ${timeError?.message || timeError}`
+        );
+      }
     }
   }
 
@@ -1025,6 +1081,7 @@ export async function applyOptimizerToProduction(
           AND ${assignmentScopeSql(resolvedScope, "a.scope")}
           AND a.cleaner_id IS DISTINCT FROM oa.cleaner_id
           AND NOT ('preassigned_enable_wass_readonly' = ANY (COALESCE(a.reasons, ARRAY[]::text[])))
+          ${resolvedScope === "alg-test" ? "AND NOT ('preassigned_enable_wass' = ANY (COALESCE(a.reasons, ARRAY[]::text[])))" : ""}
           AND a.task_id NOT IN (
             SELECT task_id FROM daily_task_locks
             WHERE work_date = $2 AND locked = true
@@ -1047,6 +1104,7 @@ export async function applyOptimizerToProduction(
           AND a.task_id = oa.task_id
           AND a.cleaner_id IS DISTINCT FROM oa.cleaner_id
           AND NOT ('preassigned_enable_wass_readonly' = ANY (COALESCE(a.reasons, ARRAY[]::text[])))
+          ${resolvedScope === "alg-test" ? "AND NOT ('preassigned_enable_wass' = ANY (COALESCE(a.reasons, ARRAY[]::text[])))" : ""}
           AND a.task_id NOT IN (
             SELECT task_id FROM daily_task_locks
             WHERE work_date = $2 AND locked = true
@@ -1061,6 +1119,7 @@ export async function applyOptimizerToProduction(
 
     let violations: CheckinViolation[] = [];
     if (result.insertedCount > 0 || movedCount > 0) {
+      await client.query("SAVEPOINT apply_recalc");
       try {
         const affectedCleanersResult = await client.query(
           `SELECT DISTINCT cleaner_id FROM (
@@ -1085,8 +1144,12 @@ export async function applyOptimizerToProduction(
         ].filter((n: number, index, all) => Number.isFinite(n) && n > 0 && all.indexOf(n) === index);
 
         violations = await recalculateAffectedCleaners(client, workDate, runId, cleanerIds, assignmentsTable);
+        await client.query("RELEASE SAVEPOINT apply_recalc");
         console.log(`[applyToProduction] Recalculated travel/start/end times for ${cleanerIds.length} cleaners`);
       } catch (recalcError: any) {
+        await client.query("ROLLBACK TO SAVEPOINT apply_recalc");
+        await client.query("RELEASE SAVEPOINT apply_recalc");
+        violations = [];
         console.warn(`[applyToProduction] Warning: failed to recalculate travel times: ${recalcError.message}`);
       }
     }

@@ -486,9 +486,6 @@ async function fetchPreassignedTaskSeedsFromAdam(workDate: string): Promise<Arra
           AND h.cleaned_by_us > 0
           AND h.deleted_at IS NULL
           AND h.deleted_at_client IS NULL
-          AND s.lat IS NOT NULL AND s.lng IS NOT NULL
-          AND s.lat != '' AND s.lng != ''
-          AND s.lat != '0' AND s.lng != '0'
           AND (COALESCE(o.enable_wass, 0) = 1 OR COALESCE(o.enable_wass_readonly, 0) = 1)
         ORDER BY h.cleaned_by_us ASC, h.checkout_time ASC, h.id ASC
       `,
@@ -2867,6 +2864,100 @@ export async function registerRoutes(app: Express): Promise<Server> {
         success: false,
         error: error.message,
       });
+    }
+  });
+
+  app.get("/api/active-adam-structures", async (_req, res) => {
+    try {
+      const { listActiveStructureStreets } = await import("./services/adam-structure-apt-code");
+      const structures = await listActiveStructureStreets();
+      res.json({ structures });
+    } catch (error: any) {
+      console.error("Errore GET /api/active-adam-structures:", error);
+      res.status(500).json({
+        error: error?.message || "Impossibile leggere gli appartamenti attivi da ADAM",
+      });
+    }
+  });
+
+  const handoverError = (error: any, fallback: string) => {
+    const status = Number(error?.status) || 500;
+    if (status >= 500) console.error(fallback, error);
+    return { status, body: { error: status >= 500 ? fallback : error?.message || fallback } };
+  };
+
+  app.get("/api/handover", async (req, res) => {
+    try {
+      const { isWorkDate, loadHandover } = await import("./services/handover");
+      const date = String(req.query.date ?? "");
+      if (!isWorkDate(date)) return res.status(400).json({ error: "Data non valida" });
+      res.json(await loadHandover(date));
+    } catch (error: any) {
+      const { status, body } = handoverError(error, "Impossibile leggere il passaggio di consegne");
+      res.status(status).json(body);
+    }
+  });
+
+  app.put("/api/handover", async (req, res) => {
+    try {
+      const { isWorkDate, saveHandover } = await import("./services/handover");
+      const date = String(req.body?.date ?? "");
+      if (!isWorkDate(date)) return res.status(400).json({ error: "Data non valida" });
+      res.json(await saveHandover(date, req.body));
+    } catch (error: any) {
+      const { status, body } = handoverError(error, "Impossibile salvare il passaggio di consegne");
+      res.status(status).json(body);
+    }
+  });
+
+  app.delete("/api/handover", async (req, res) => {
+    try {
+      const { isWorkDate, clearHandover } = await import("./services/handover");
+      const date = String(req.query.date ?? "");
+      if (!isWorkDate(date)) return res.status(400).json({ error: "Data non valida" });
+      res.json(await clearHandover(date));
+    } catch (error: any) {
+      const { status, body } = handoverError(error, "Impossibile azzerare il passaggio di consegne");
+      res.status(status).json(body);
+    }
+  });
+
+  app.post("/api/handover/categories", async (req, res) => {
+    try {
+      const { isWorkDate, createDayCategory } = await import("./services/handover");
+      const date = String(req.body?.date ?? "");
+      if (!isWorkDate(date)) return res.status(400).json({ error: "Data non valida" });
+      res.json(await createDayCategory(date, req.body?.name));
+    } catch (error: any) {
+      const { status, body } = handoverError(error, "Impossibile aggiungere la categoria");
+      res.status(status).json(body);
+    }
+  });
+
+  app.patch("/api/handover/categories/:id", async (req, res) => {
+    try {
+      const { isWorkDate, renameDayCategory } = await import("./services/handover");
+      const date = String(req.body?.date ?? "");
+      const categoryId = Number(req.params.id);
+      if (!isWorkDate(date)) return res.status(400).json({ error: "Data non valida" });
+      res.json(await renameDayCategory(date, categoryId, req.body?.name));
+    } catch (error: any) {
+      const { status, body } = handoverError(error, "Impossibile rinominare la categoria");
+      res.status(status).json(body);
+    }
+  });
+
+  app.delete("/api/handover/categories/:id", async (req, res) => {
+    try {
+      const { isWorkDate, deleteDayCategory } = await import("./services/handover");
+      const date = String(req.query.date ?? "");
+      const categoryId = Number(req.params.id);
+      if (!isWorkDate(date)) return res.status(400).json({ error: "Data non valida" });
+      await deleteDayCategory(date, categoryId);
+      res.json({ ok: true });
+    } catch (error: any) {
+      const { status, body } = handoverError(error, "Impossibile eliminare la categoria");
+      res.status(status).json(body);
     }
   });
 
@@ -9652,9 +9743,6 @@ function parseAnagraficaTime(raw: string): string | null {
          WHERE h.checkout = ?
            AND h.deleted_at IS NULL
            AND h.deleted_at_client IS NULL
-           AND s.lat IS NOT NULL AND s.lng IS NOT NULL
-           AND s.lat != '' AND s.lng != ''
-           AND s.lat != '0' AND s.lng != '0'
          ${opCondition}`,
         params
       );
@@ -10535,9 +10623,6 @@ app.post("/api/transfer-to-adam", async (req, res) => {
         h.checkout = ?
           AND h.deleted_at IS NULL
           AND h.deleted_at_client IS NULL
-          AND s.lat IS NOT NULL AND s.lng IS NOT NULL
-          AND s.lat != '' AND s.lng != ''
-          AND s.lat != '0' AND s.lng != '0'
           ${
             activeOps.length > 0
               ? `AND (h.operation_id IN (${opPlaceholders}) OR h.operation_id IS NULL OR h.operation_id = 0)`
@@ -10756,9 +10841,6 @@ app.post("/api/transfer-to-adam", async (req, res) => {
         WHERE h.checkout = ?
           AND h.deleted_at IS NULL
           AND h.deleted_at_client IS NULL
-          AND s.lat IS NOT NULL AND s.lng IS NOT NULL
-          AND s.lat != '' AND s.lng != ''
-          AND s.lat != '0' AND s.lng != '0'
           AND (h.operation_id IN (${opPlaceholders}) OR h.operation_id IS NULL OR h.operation_id = 0)
       `;
 
@@ -11341,9 +11423,10 @@ app.post("/api/transfer-to-adam", async (req, res) => {
         } else {
           console.log(`📦 Prova algoritmo: ${existingTestCount} task già nei contenitori per ${date}`);
         }
-        const releasedPreassigned = await releaseAlgTestPreassignedTasks(date, createdBy);
-        if (releasedPreassigned > 0) {
-          console.log(`✅ Prova algoritmo: ${releasedPreassigned} task tolte dall'assegnazione ADAM per ${date}`);
+        const { pinAlgTestProtectedTasks } = await import("./services/alg-test-containers");
+        const pinned = await pinAlgTestProtectedTasks(date);
+        if (pinned > 0) {
+          console.log(`✅ Prova algoritmo: ${pinned} task bloccate o preassegnate ADAM lasciate sul cleaner per ${date}`);
         }
         return res.json({
           success: true,

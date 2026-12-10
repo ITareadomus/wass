@@ -33,6 +33,7 @@ PRIORITY_ALIASES = {
 }
 
 MANUAL_SCHEDULE_REASON = "wass_manual_schedule"
+IMMOVABLE_REASONS = {"preassigned_enable_wass", "preassigned_enable_wass_readonly"}
 
 
 def get_priority_min_start(priority_str: Optional[str],
@@ -140,6 +141,33 @@ def pinned_manual_schedule(task: Dict[str, Any]) -> Optional[Tuple[int, int]]:
     return start_min, end_min
 
 
+def immovable_window(task: Dict[str, Any]) -> Optional[Tuple[int, int]]:
+    """Task bloccato o già preassegnato da ADAM: orario intoccabile."""
+    reasons = task.get("reasons") or []
+    preassigned = isinstance(reasons, list) and any(reason in IMMOVABLE_REASONS for reason in reasons)
+    if task.get("locked") is not True and not preassigned:
+        return None
+    try:
+        start_min = time_to_minutes(str(task.get("start_time") or "").strip())
+        end_min = time_to_minutes(str(task.get("end_time") or "").strip())
+    except (ValueError, AttributeError, TypeError, IndexError):
+        return None
+    if end_min <= start_min:
+        return None
+    return start_min, end_min
+
+
+def clear_of_windows(start_min: int, duration: int, windows: List[Tuple[int, int]]) -> int:
+    """Sposta l'inizio dopo ogni finestra già occupata."""
+    for _ in range(len(windows) + 1):
+        end_min = start_min + duration
+        blocker = next((window_end for window_start, window_end in windows if start_min < window_end and end_min > window_start), None)
+        if blocker is None:
+            return start_min
+        start_min = blocker
+    return start_min
+
+
 def time_to_minutes(time_str: str) -> int:
     """Converte una stringa HH:MM o HH:MM:SS in minuti dall'inizio della giornata."""
     parts = time_str.split(':')
@@ -199,6 +227,7 @@ def recalculate_cleaner_times(cleaner_data: Dict[str, Any]) -> Dict[str, Any]:
     work_end_min = time_to_minutes(cleaner_end_time)
 
     current_time_min = work_start_min
+    immovable_windows = [window for window in (immovable_window(task) for task in tasks) if window is not None]
     prev_lat: Optional[float] = None
     prev_lng: Optional[float] = None
     prev_addr: Optional[str] = None
@@ -357,7 +386,25 @@ def recalculate_cleaner_times(cleaner_data: Dict[str, Any]) -> Dict[str, Any]:
         # è prima del checkout di quella task. Non può coprire la precedente:
         # se la catena lo raggiunge, scorre in avanti. La successiva parte dopo
         # la fine davvero disegnata e poi si ricalcola sul proprio checkout.
+        # Un task bloccato o preassegnato da ADAM non si sposta: gli altri gli girano intorno.
+        frozen = immovable_window(task)
+        if frozen is not None:
+            frozen_start, frozen_end = frozen
+            task["travel_time"] = travel_time
+            task["start_time"] = minutes_to_time(frozen_start)
+            task["end_time"] = minutes_to_time(frozen_end)
+            task["sequence"] = i + 1
+            task["followup"] = i > 0
+            current_time_min = max(current_time_min, frozen_end)
+            prev_lat = lat
+            prev_lng = lng
+            prev_addr = addr
+            continue
+
         pinned = pinned_manual_schedule(task)
+        if pinned is None:
+            start_time_min = clear_of_windows(start_time_min, cleaning_time, immovable_windows)
+            end_time_min = start_time_min + cleaning_time
         task["travel_time"] = travel_time
         if pinned is not None:
             pinned_start, pinned_end = pinned

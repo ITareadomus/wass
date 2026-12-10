@@ -100,7 +100,7 @@ export function logisticsKindStripeClass(kind: LogisticsTaskKind | null): string
 
 export function logisticsKindSequenceDotClass(kind: LogisticsTaskKind | null): string {
   return cn(
-    "inline-flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full text-[10px] font-bold text-white shadow-sm",
+    "inline-flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full text-[11px] font-extrabold text-white shadow-sm ring-2 ring-white drop-shadow-[0_1px_0_rgba(0,0,0,0.65)]",
     logisticsKindStripeClass(kind)
   );
 }

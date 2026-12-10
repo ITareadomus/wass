@@ -307,9 +307,6 @@ def get_tasks_from_db(selected_date, assigned_task_ids=None, workflow="housekeep
         WHERE h.checkout = %s
           AND h.deleted_at IS NULL
           AND h.deleted_at_client IS NULL
-          AND s.lat IS NOT NULL AND s.lng IS NOT NULL
-          AND s.lat != '' AND s.lng != ''
-          AND s.lat != '0' AND s.lng != '0'
     """
 
     params = [selected_date]
@@ -855,9 +852,6 @@ def extract_tasks_from_db(work_date=None, assigned_task_ids=None, workflow="hous
         WHERE h.checkout = %s
           AND h.deleted_at IS NULL
           AND h.deleted_at_client IS NULL
-          AND s.lat IS NOT NULL AND s.lng IS NOT NULL
-          AND s.lat != '' AND s.lng != ''
-          AND s.lat != '0' AND s.lng != '0'
     """
 
     params = [work_date]

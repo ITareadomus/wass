@@ -2,6 +2,7 @@ import { randomUUID } from "crypto";
 import pool from "../../../shared/pg-db";
 import { assignmentScopeSql, assignmentsTableFor, containersTableFor, normalizeAssignmentScope, selectedCleanersTableFor, type AssignmentScope } from "../../../shared/assignment-scope";
 import { assignBalancedDay, type BalancedPriority, type BalancedTask } from "../../../shared/balanced-assignment";
+import { pinAlgTestProtectedTasks } from "../alg-test-containers";
 import type { HkConstraintSettings } from "../../../shared/hk-constraint-settings";
 import { DEFAULT_APARTMENT_TYPES } from "./phase2";
 import { createRun, loadLockedCleanerIds, updateRunStatus } from "./db";
@@ -23,10 +24,16 @@ function fromMinutes(workDate: string, value: number): Date {
   return new Date(Date.UTC(year, month - 1, day, hours, minutes, 0, 0));
 }
 
-function isStickyAssignment(reasons: unknown, taskId: number, lockedTaskIds: Set<number>): boolean {
+function isStickyAssignment(
+  reasons: unknown,
+  taskId: number,
+  lockedTaskIds: Set<number>,
+  protectAdamPreassigned: boolean,
+): boolean {
   if (lockedTaskIds.has(taskId)) return true;
   const list = Array.isArray(reasons) ? reasons : [];
-  return list.includes("preassigned_enable_wass_readonly");
+  if (list.includes("preassigned_enable_wass_readonly")) return true;
+  return protectAdamPreassigned && list.includes("preassigned_enable_wass");
 }
 
 function mapPriority(value: unknown): BalancedPriority | null {
@@ -85,6 +92,12 @@ export async function runBalancedDay(
   workloadChoice?: WorkloadBalanceChoice,
 ) {
   const resolvedScope = normalizeAssignmentScope(scope);
+  if (resolvedScope === "alg-test") {
+    const pinned = await pinAlgTestProtectedTasks(workDate);
+    if (pinned > 0) {
+      console.log(`[balanced] Prova ${workDate}: ${pinned} task bloccate o preassegnate ADAM lasciate ferme`);
+    }
+  }
   const runId = randomUUID();
   const started = Date.now();
   await createRun({
@@ -118,6 +131,7 @@ export async function runBalancedDay(
         `
           SELECT cleaner_id, task_id, logistic_code, client_id, operation_id,
                  lat, lng, cleaning_time, checkin_time, checkout_time,
+                 start_time, end_time,
                  premium, straordinaria, type_apt, priority, reasons
           FROM ${assignmentsTableFor(resolvedScope)}
           WHERE work_date = $1 AND ${assignmentScopeSql(resolvedScope)}
@@ -161,6 +175,7 @@ export async function runBalancedDay(
         )
       : { rows: [] };
 
+    const protectAdamPreassigned = resolvedScope === "alg-test";
     const lockedTaskIds = new Set(
       lockedTaskRows.rows.map((row) => Number(row.task_id)).filter((id: number) => Number.isFinite(id) && id > 0),
     );
@@ -172,17 +187,32 @@ export async function runBalancedDay(
     }
     const selectedSet = new Set(cleanerIds);
     const containerIds = new Set(containerRows.rows.map((row) => Number(row.task_id)));
-    const fixedByCleaner = new Map<number, { count: number; minutes: number }>();
+    const fixedByCleaner = new Map<number, {
+      count: number;
+      minutes: number;
+      blocks: Array<{ startMin: number; endMin: number; lat: number; lng: number }>;
+    }>();
     const movableRows: Array<(typeof assignedRows.rows)[number]> = [];
     for (const [taskId, row] of assignmentByTask) {
       const cleanerId = Number(row.cleaner_id);
       const onSelected = selectedSet.has(cleanerId);
-      const sticky = isStickyAssignment(row.reasons, taskId, lockedTaskIds) || !onSelected || row.lat == null || row.lng == null;
+      const sticky = isStickyAssignment(row.reasons, taskId, lockedTaskIds, protectAdamPreassigned) || !onSelected || row.lat == null || row.lng == null;
       if (sticky) {
         if (!onSelected) continue;
-        const bucket = fixedByCleaner.get(cleanerId) ?? { count: 0, minutes: 0 };
+        const bucket = fixedByCleaner.get(cleanerId) ?? { count: 0, minutes: 0, blocks: [] };
+        const cleaning = Number(row.cleaning_time) || 0;
         bucket.count += 1;
-        bucket.minutes += Number(row.cleaning_time) || 0;
+        bucket.minutes += cleaning;
+        const startMin = toMinutes(row.start_time) ?? toMinutes(row.checkout_time);
+        const endMin = toMinutes(row.end_time) ?? (startMin == null ? null : startMin + cleaning);
+        if (startMin != null && endMin != null && endMin > startMin && row.lat != null && row.lng != null) {
+          bucket.blocks.push({
+            startMin,
+            endMin,
+            lat: Number(row.lat),
+            lng: Number(row.lng),
+          });
+        }
         fixedByCleaner.set(cleanerId, bucket);
         continue;
       }
@@ -194,7 +224,7 @@ export async function runBalancedDay(
         const taskId = Number(row.task_id);
         if (lockedTaskIds.has(taskId)) return false;
         const existing = assignmentByTask.get(taskId);
-        return !existing || !isStickyAssignment(existing.reasons, taskId, lockedTaskIds);
+        return !existing || !isStickyAssignment(existing.reasons, taskId, lockedTaskIds, protectAdamPreassigned);
       }),
       ...movableRows,
     ];
@@ -237,12 +267,13 @@ export async function runBalancedDay(
       endMin: toMinutes(row.end_time) ?? 20 * 60,
       fixedCount: fixedByCleaner.get(Number(row.cleaner_id))?.count ?? 0,
       fixedWorkMin: fixedByCleaner.get(Number(row.cleaner_id))?.minutes ?? 0,
+      fixedBlocks: fixedByCleaner.get(Number(row.cleaner_id))?.blocks ?? [],
       fixedHasLongOt: false,
       fixedHasAnyOt: false,
       anchor: null,
       targetMin: preferredMinutes.get(Number(row.cleaner_id)) ?? null,
     }));
-    const effectiveSettings = workloadChoice
+    const effectiveSettings = workloadChoice || resolvedScope === "alg-test"
       ? { ...settings, workloadBalance: "hard" as const }
       : settings;
 

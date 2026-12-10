@@ -1,5 +1,5 @@
 import { format } from "date-fns";
-import { isWorkDateHistoricallyLocked } from "@shared/work-date-access";
+import { isWorkDateHistoricallyLocked, isWorkDateInPast } from "@shared/work-date-access";
 import type { LogisticsAssignedSyncNotice } from "@shared/logistics-assigned-sync-diff";
 
 export type LogisticsProgramFingerprint = {
@@ -124,6 +124,7 @@ function readAssignedNotice(result: unknown): LogisticsAssignedSyncNotice | null
 
 async function runLogisticsProgramSync(workDate: string) {
   if (syncing) return;
+  if (isWorkDateInPast(parseWorkDate(workDate))) return;
   if (currentBinding()?.isBlocked()) return;
   syncing = true;
   try {
@@ -158,6 +159,7 @@ export function runLogisticsProgramPoll() {
   if (inFlight || syncing) return;
   const workDate = resolveWorkDate();
   if (!workDate || isWorkDateHistoricallyLocked(parseWorkDate(workDate))) return;
+  if (isWorkDateInPast(parseWorkDate(workDate))) return;
   if (document.visibilityState !== "visible") return;
 
   inFlight = true;

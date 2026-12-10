@@ -284,8 +284,9 @@ function TrialLevelBody({
             </div>
             <Button
               type="button"
+              variant="outline"
               disabled={readOnly || busy}
-              className="h-11 bg-[hsl(199,89%,48%)] px-4 text-white hover:bg-[hsl(199,89%,42%)]"
+              className="h-11 border-2 border-custom-blue bg-background px-4 text-custom-blue hover:bg-background hover:text-custom-blue"
               onClick={() => onApply(months)}
             >
               Imposta
@@ -322,12 +323,12 @@ function FilterChip({
       className={cn(
         "inline-flex h-9 items-center gap-2 rounded-full border px-3 text-sm font-medium transition-colors",
         active
-          ? "border-[hsl(199,89%,48%)] bg-[hsl(199,89%,48%)] text-white"
+          ? "border-2 border-custom-blue bg-background text-custom-blue"
           : "border-border bg-background text-foreground hover:border-custom-blue"
       )}
     >
       {children}
-      <span className={cn("tabular-nums text-xs", active ? "text-white/80" : "text-muted-foreground")}>{count}</span>
+      <span className="tabular-nums text-xs text-muted-foreground">{count}</span>
     </button>
   );
 }
@@ -611,9 +612,10 @@ export default function CleanerAnagrafica() {
               </Link>
               <Button
                 type="button"
+                variant="outline"
                 onClick={save}
                 disabled={readOnly || saving || dirtyRows.length === 0}
-                className="h-11 bg-[hsl(199,89%,48%)] px-4 text-white hover:bg-[hsl(199,89%,42%)]"
+                className="h-11 border-2 border-custom-blue bg-background px-4 text-custom-blue hover:bg-background hover:text-custom-blue"
               >
                 {saving ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : null}
                 {dirtyRows.length > 0 ? `Salva ${dirtyRows.length}` : "Salva"}
@@ -879,7 +881,7 @@ export default function CleanerAnagrafica() {
                       type="button"
                       variant="outline"
                       size="sm"
-                      className="h-9 border-custom-blue text-custom-blue hover:bg-[hsl(199,89%,48%)] hover:text-white"
+                      className="h-9 border-2 border-custom-blue bg-background text-custom-blue hover:bg-background hover:text-custom-blue"
                       disabled={readOnly}
                       onClick={() => {
                         setCustomerCleanerId(selectedRow.id);
