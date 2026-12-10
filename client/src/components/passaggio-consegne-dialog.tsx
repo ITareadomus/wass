@@ -488,6 +488,12 @@ function EntryFrame({
 
 type CategoryTone = { title: string; header: string; border: string; chip: string };
 
+function indexChipLabel(name: string): string {
+  const label = name.toLocaleLowerCase("it");
+  if (label.includes("ritir") && label.includes("consegn")) return "Ritiri / Consegne";
+  return name;
+}
+
 function categoryTone(name: string, dayOnly = false): CategoryTone {
   const label = name.toLocaleLowerCase("it");
   const key = dayOnly
@@ -743,7 +749,7 @@ function ReadSheet({ doc }: { doc: HandoverDoc }) {
               )}
               onClick={() => document.getElementById(`handover-cat-${category.id}`)?.scrollIntoView({ behavior: "smooth", block: "start" })}
             >
-              {category.name}
+              {indexChipLabel(category.name)}
             </button>
           ))}
         </div>
