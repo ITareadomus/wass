@@ -145,7 +145,7 @@ export function getSequenceSummaryTaskRowClassName({
     violated
       ? "task-violation-outline border-transparent bg-background"
       : !isMapFiltered && isHighlighted
-        ? "border-amber-400 bg-amber-50 dark:bg-amber-950/30"
+        ? "task-border-search-highlighted bg-fuchsia-50 dark:bg-fuchsia-950/30"
         : statusClass
           ? cn(
               statusClass,

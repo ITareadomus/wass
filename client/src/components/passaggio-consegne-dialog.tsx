@@ -6,6 +6,7 @@ import { addDays, format, startOfDay } from "date-fns";
 import { it } from "date-fns/locale";
 import { CalendarIcon, ChevronLeft, ChevronRight, ClipboardList, FileText, Loader2, Pencil, Plus, Trash2, X } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
+import { isBetaTesterAccess } from "@/lib/auth-role";
 import { usePassaggioConsegneEnabled } from "@/lib/passaggio-consegne-enabled";
 import {
   AlertDialog,
@@ -610,7 +611,7 @@ function AddButton({ children, onClick }: { children: ReactNode; onClick: () => 
 export function PassaggioConsegneButton({ workDate }: { workDate: Date }) {
   const enabled = usePassaggioConsegneEnabled();
   const [open, setOpen] = useState(false);
-  if (!enabled) return null;
+  if (!enabled || !isBetaTesterAccess()) return null;
 
   return (
     <>

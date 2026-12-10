@@ -447,7 +447,7 @@ export default function MapSection({
       const isHighlighted = highlightedMarkerIds.has(markerId);
       const markerScale = 12; // Dimensione costante per tutti i marker
       const strokeWeight = isHighlighted ? 2 : 2; // Bordo più sottile anche se evidenziata
-      const strokeColor = isHighlighted ? '#FFD700' : '#ffffff'; // Bordo dorato se evidenziata
+      const strokeColor = isHighlighted ? '#FF00FF' : '#ffffff';
 
       // Usa custom overlay per task con sequenza O task collaborativi (per supportare offset pixel e polyline)
       const shouldUseCustomOverlay = isCollaborativeTask || (sequence !== undefined && sequence !== null);
@@ -498,6 +498,7 @@ export default function MapSection({
             // Aggiungi animazione bounce se evidenziato
             if (isHighlighted) {
               div.style.animation = 'bounce 0.5s ease infinite alternate';
+              div.style.boxShadow = '0 0 8px rgba(255, 0, 255, 0.75)';
             }
             
             // Crea (se non esiste) UNA polyline per gruppo collaborativo

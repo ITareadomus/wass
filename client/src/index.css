@@ -847,10 +847,10 @@ html[data-viewer="1"] [role="slider"][data-first-apt-time-shift] {
   }
 
   .task-border-search-highlighted {
-    border-color: #fbbf24 !important;
-    outline: 2px solid #fbbf24;
+    border-color: #ff00ff !important;
+    outline: 2px solid #ff00ff;
     outline-offset: 1px;
-    filter: drop-shadow(0 0 8px rgba(251, 191, 36, 0.4));
+    filter: drop-shadow(0 0 8px rgba(255, 0, 255, 0.65));
   }
 
   /* Priority column styling */

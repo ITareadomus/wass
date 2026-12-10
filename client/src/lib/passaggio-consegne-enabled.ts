@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from "react";
 
-let enabled = false;
+let enabled = true;
 let loaded = false;
 let inflight: Promise<void> | null = null;
 const listeners = new Set<() => void>();
@@ -18,9 +18,9 @@ async function load() {
         headers: { "Cache-Control": "no-cache" },
       });
       const data = response.ok ? await response.json() : null;
-      enabled = data?.passaggio_consegne_enabled === true;
+      enabled = data?.passaggio_consegne_enabled !== false;
     } catch {
-      enabled = false;
+      enabled = true;
     } finally {
       loaded = true;
       inflight = null;

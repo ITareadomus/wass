@@ -130,7 +130,7 @@ function withSettingsDefaults(data: Partial<SettingsData>): SettingsData {
     key_registry_exceptions: data.key_registry_exceptions ?? [],
     triade_enabled: data.triade_enabled !== false,
     algorithm_assign_enabled: data.algorithm_assign_enabled !== false,
-    passaggio_consegne_enabled: data.passaggio_consegne_enabled === true,
+    passaggio_consegne_enabled: data.passaggio_consegne_enabled !== false,
     operation_base_minutes: normalizeOperationBaseMinutes(data.operation_base_minutes),
   };
 }
@@ -381,8 +381,9 @@ export default function SystemSettings() {
           </div>
         </div>
 
-        <Tabs defaultValue="algoritmo" className="space-y-6">
+        <Tabs defaultValue="generali" className="space-y-6">
           <TabsList>
+            <TabsTrigger value="generali">Generali</TabsTrigger>
             <TabsTrigger value="algoritmo">Algoritmo</TabsTrigger>
             <TabsTrigger value="triade">Triade</TabsTrigger>
             <TabsTrigger value="priorita">Priorità</TabsTrigger>
@@ -390,6 +391,30 @@ export default function SystemSettings() {
             <TabsTrigger value="chiavi">Chiavi</TabsTrigger>
             <TabsTrigger value="tipologie">Tipologie</TabsTrigger>
           </TabsList>
+          <TabsContent value="generali" className="space-y-4">
+            <Card>
+              <CardHeader>
+                <CardTitle className="text-lg">Passaggio di consegne</CardTitle>
+                <CardDescription>
+                  Il pulsante compare solo sugli account con la beta attiva.
+                </CardDescription>
+              </CardHeader>
+              <CardContent>
+                <div className="flex items-center justify-between gap-4">
+                  <Label htmlFor="passaggio-consegne-enabled" className="text-sm">
+                    Passaggio di consegne attivo
+                  </Label>
+                  <Switch
+                    id="passaggio-consegne-enabled"
+                    checked={settings.passaggio_consegne_enabled}
+                    onCheckedChange={(checked) =>
+                      setSettings((prev) => (prev ? { ...prev, passaggio_consegne_enabled: checked } : prev))
+                    }
+                  />
+                </div>
+              </CardContent>
+            </Card>
+          </TabsContent>
           <TabsContent value="algoritmo" className="space-y-4">
             <Card>
               <CardHeader>
@@ -984,25 +1009,6 @@ export default function SystemSettings() {
           </Card>
           </TabsContent>
           <TabsContent value="chiavi" className="space-y-4">
-          <Card>
-            <CardHeader>
-              <CardTitle className="text-lg">Passaggio di consegne</CardTitle>
-            </CardHeader>
-            <CardContent>
-              <div className="flex items-center justify-between gap-4">
-                <Label htmlFor="passaggio-consegne-enabled" className="text-sm">
-                  Passaggio di consegne attivo
-                </Label>
-                <Switch
-                  id="passaggio-consegne-enabled"
-                  checked={settings.passaggio_consegne_enabled}
-                  onCheckedChange={(checked) =>
-                    setSettings((prev) => (prev ? { ...prev, passaggio_consegne_enabled: checked } : prev))
-                  }
-                />
-              </div>
-            </CardContent>
-          </Card>
           <Card>
             <CardHeader>
               <CardTitle className="text-lg">Registro chiavi</CardTitle>
