@@ -1,5 +1,7 @@
 import { formatInTimeZone } from "date-fns-tz";
+import { databaseConfig } from "../../config/database";
 import { query } from "../../shared/pg-db";
+import { loadActiveTriadeLevels, loadCleanerTriadeByIds } from "./adam-triade";
 import { pgDailyAssignmentsService } from "./pg-daily-assignments-service";
 
 export type DayCleanerTriadeOverride = {
@@ -14,8 +16,53 @@ function asWeight(value: unknown): number | null {
   return weight;
 }
 
+/**
+ * Il livello extra è sempre un gradino sopra il livello base ADAM.
+ * Se quel livello base cambia, l'extra non è più valido e va tolto.
+ */
+export async function dropPromotionsConflictingWithBase(): Promise<void> {
+  if (!databaseConfig.isMysqlConfigured()) return;
+  await pgDailyAssignmentsService.ensureTriadeOverrideTable();
+  const today = romeToday();
+  const current = await query(
+    `SELECT cleaner_id, weight
+     FROM cleaner_triade_promotion
+     WHERE start_date + (days - 1) >= $1::date`,
+    [today]
+  );
+  if (current.rows.length === 0) return;
+
+  const ids = current.rows
+    .map((row) => Number(row.cleaner_id))
+    .filter((id) => Number.isFinite(id) && id > 0);
+  let bases;
+  let levels;
+  try {
+    [bases, levels] = await Promise.all([
+      loadCleanerTriadeByIds(ids, { throwOnError: true }),
+      loadActiveTriadeLevels({ throwOnError: true }),
+    ]);
+  } catch (error: any) {
+    console.warn("⚠️ Promozioni triade non riallineate, ADAM non disponibile:", error?.message || error);
+    return;
+  }
+
+  const stale: number[] = [];
+  for (const row of current.rows) {
+    const cleanerId = Number(row.cleaner_id);
+    const weight = asWeight(row.weight);
+    if (!Number.isFinite(cleanerId) || cleanerId <= 0 || weight == null) continue;
+    const base = bases.get(cleanerId);
+    const next = base ? levels.find((level) => level.weight > base.weight) : null;
+    if (!next || next.weight !== weight) stale.push(cleanerId);
+  }
+  if (stale.length === 0) return;
+  await query(`DELETE FROM cleaner_triade_promotion WHERE cleaner_id = ANY($1::int[])`, [stale]);
+}
+
 export async function listDayCleanerTriadeOverrides(workDate: string): Promise<DayCleanerTriadeOverride[]> {
   await pgDailyAssignmentsService.ensureTriadeOverrideTable();
+  await dropPromotionsConflictingWithBase();
   const [manual, promoted] = await Promise.all([
     query(
       `SELECT cleaner_id, weight
@@ -118,6 +165,7 @@ export function isTrialEligibleLevel(name: string): boolean {
 /** Promozioni ancora in corso, partendo dalla data di inserimento. */
 export async function listActiveCleanerTriadePromotions(today = romeToday()): Promise<Map<number, CleanerTriadePromotion>> {
   await pgDailyAssignmentsService.ensureTriadeOverrideTable();
+  await dropPromotionsConflictingWithBase();
   const result = await query(
     `SELECT cleaner_id, weight, to_char(start_date, 'YYYY-MM-DD') AS start_date, days
      FROM cleaner_triade_promotion

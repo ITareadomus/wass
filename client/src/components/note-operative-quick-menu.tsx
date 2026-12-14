@@ -31,30 +31,32 @@ export function NoteOperativeQuickMenu({
   const selected = categories.find((category) => category.id === categoryId) ?? null;
 
   useEffect(() => {
-    const onPointer = (event: MouseEvent) => {
-      if (panelRef.current?.contains(event.target as Node)) return;
-      onClose();
-    };
     const onKey = (event: KeyboardEvent) => {
       if (event.key === "Escape") onClose();
     };
-    window.addEventListener("mousedown", onPointer);
     window.addEventListener("keydown", onKey);
-    return () => {
-      window.removeEventListener("mousedown", onPointer);
-      window.removeEventListener("keydown", onKey);
-    };
+    return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
 
   const left = Math.min(x, window.innerWidth - 240);
   const top = Math.min(y, window.innerHeight - 280);
 
   return createPortal(
+    <>
+    <div
+      className="fixed inset-0 z-[9999]"
+      onMouseDown={() => onClose()}
+      onContextMenu={(event) => {
+        event.preventDefault();
+        onClose();
+      }}
+    />
     <div
       ref={panelRef}
       role="menu"
       className="fixed z-[10000] w-56 rounded-xl border bg-popover p-2 text-popover-foreground shadow-lg"
       style={{ left: Math.max(8, left), top: Math.max(8, top) }}
+      onMouseDown={(event) => event.stopPropagation()}
       onContextMenu={(event) => event.preventDefault()}
     >
       <p className="px-2 pb-1 pt-0.5 text-[11px] font-extrabold uppercase tracking-wide text-muted-foreground">
@@ -117,7 +119,8 @@ export function NoteOperativeQuickMenu({
       ) : (
         <p className="px-2 pt-1 text-xs text-muted-foreground">Scegli la categoria.</p>
       )}
-    </div>,
+    </div>
+    </>,
     document.body,
   );
 }

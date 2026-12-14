@@ -39,7 +39,8 @@ function readLevel(row: Record<string, unknown>): CleanerTriadeLevel | null {
  * e il livello del catalogo è attivo.
  */
 export async function loadCleanerTriadeByIds(
-  cleanerIds: number[]
+  cleanerIds: number[],
+  options?: { throwOnError?: boolean }
 ): Promise<Map<number, CleanerTriadeLevel>> {
   const ids = [
     ...new Set(cleanerIds.map((id) => Number(id)).filter((id) => Number.isFinite(id) && id > 0)),
@@ -81,6 +82,7 @@ export async function loadCleanerTriadeByIds(
       out.set(userId, level);
     }
   } catch (error: any) {
+    if (options?.throwOnError) throw error;
     console.warn("⚠️ loadCleanerTriadeByIds:", error?.message || error);
   } finally {
     if (connection) {
@@ -148,7 +150,7 @@ export async function loadTriadeRoles(): Promise<TriadeRole[]> {
 }
 
 /** Catalogo attivo, dal peso più basso. Serve al selettore di giornata. */
-export async function loadActiveTriadeLevels(): Promise<CleanerTriadeLevel[]> {
+export async function loadActiveTriadeLevels(options?: { throwOnError?: boolean }): Promise<CleanerTriadeLevel[]> {
   if (!databaseConfig.isMysqlConfigured()) return [];
   let connection: mysql.Connection | null = null;
   try {
@@ -172,6 +174,7 @@ export async function loadActiveTriadeLevels(): Promise<CleanerTriadeLevel[]> {
     }
     return levels;
   } catch (error: any) {
+    if (options?.throwOnError) throw error;
     console.warn("⚠️ loadActiveTriadeLevels:", error?.message || error);
     return [];
   } finally {
