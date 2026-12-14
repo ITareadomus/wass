@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useLayoutEffect, useRef, useCallback } from "react";
 import { useComparisonSelection } from "@/components/comparison/comparison-selection";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { TaskType as Task } from "@shared/schema";
 import { formatClockLabel } from "@shared/clock-display";
 import {
@@ -45,8 +45,14 @@ import {
 } from "@shared/wass-manual-schedule";
 import { minutesToScheduleClock, taskScheduleFloor } from "@shared/housekeeping-start-shift";
 import { countedCleaningMinutes, timelineBarDurationLabel } from "@shared/operation-base-duration";
+import { NoteOperativeQuickMenu, type NoteQuickCategory } from "@/components/note-operative-quick-menu";
+import { NoteOperativeTaskPanel } from "@/components/note-operative-task-panel";
 import { SequenceSummaryViolationIndicator } from "@/components/sequence-summary-violation-indicator";
 import { ignoreTriadeMismatch, useTriadeMismatchIgnored } from "@/lib/triade-mismatch-ignore";
+import { isBetaTesterAccess } from "@/lib/auth-role";
+import { usePassaggioConsegneEnabled } from "@/lib/passaggio-consegne-enabled";
+import { noteOperativeHits, type NoteOperativeDoc } from "@/lib/note-operative-matches";
+import { requestOpenNoteOperative } from "@/lib/note-operative-open";
 import { StructureAccessKeyTypeField } from "@/components/structure-access-key-type";
 import {
   DIALOG_SECTION_CORNER_BADGE_WRAP_CLASS,
@@ -108,7 +114,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Checkbox } from "@/components/ui/checkbox";
-import { HelpCircle, ChevronLeft, ChevronRight, Save, Pencil, Calendar as CalendarIcon, Lock, LockOpen, Users, UserPlus, Trash2, RefreshCw, Truck, Building2, User } from "lucide-react";
+import { HelpCircle, ChevronLeft, ChevronRight, Save, Pencil, Calendar as CalendarIcon, Lock, LockOpen, Users, UserPlus, Trash2, RefreshCw, Truck, Building2, User, ClipboardList } from "lucide-react";
 import { CleanerSelectorDialog } from "@/components/dialogs/cleaner-selector-dialog";
 import { cn } from "@/lib/utils";
 import { useToast } from "@/hooks/use-toast";
@@ -650,6 +656,20 @@ export default function TaskCard({
   const effectiveWorkDate = workDate || getSelectedWorkDateForScope(operationsScope);
   console.log('🔧 TaskCard render - isReadOnly:', isReadOnly, 'for task:', task.name);
   const triadeEnabled = useTriadeEnabled();
+  const noteOperativeOn =
+    usePassaggioConsegneEnabled() &&
+    isBetaTesterAccess() &&
+    (typeof window === "undefined" || !window.location.pathname.includes("/alg-test"));
+  const noteDoc = useQuery<NoteOperativeDoc>({
+    queryKey: ["/api/handover", "peek", effectiveWorkDate],
+    enabled: noteOperativeOn && Boolean(effectiveWorkDate),
+    staleTime: 15_000,
+    queryFn: async () => {
+      const response = await fetch(`/api/handover?date=${encodeURIComponent(effectiveWorkDate)}&peek=1`);
+      if (!response.ok) throw new Error("note operative");
+      return response.json();
+    },
+  });
   const showTriadeWarning = triadeEnabled && isInTimeline && operationsScope !== "logistics";
   const dayTaskTriade = useDayTriade(effectiveWorkDate, showTriadeWarning);
   const dayCleanerTriade = useDayCleanerTriade(effectiveWorkDate, showTriadeWarning);
@@ -966,6 +986,9 @@ const valueFieldClass = (editable: boolean, manual: boolean) =>
   // Dialog completo in tutte le pagine non-office (timeline + containers).
   const isTimelineDetailsDialog = !isOfficeScope;
   const { toast } = useToast();
+  const noteQueryClient = useQueryClient();
+  const [noteMenu, setNoteMenu] = useState<{ x: number; y: number } | null>(null);
+  const [noteMenuBusy, setNoteMenuBusy] = useState(false);
 
   // Handler per toggle blocco task (opera sulla task attualmente mostrata nel dialog)
   const handleToggleLock = async (e: React.MouseEvent) => {
@@ -1295,6 +1318,56 @@ const valueFieldClass = (editable: boolean, manual: boolean) =>
       canGoNext: next
     };
   }, [navigableTasks, currentTaskId, task, index]);
+  const noteCode = String((task as any).logistic_code ?? (task as any).name ?? "").trim();
+  const dialogNoteCode = String((displayTask as any).logistic_code ?? (displayTask as any).name ?? noteCode).trim();
+  const noteHits = React.useMemo(() => noteOperativeHits(noteDoc.data, noteCode), [noteDoc.data, noteCode]);
+  const dialogNoteHits = React.useMemo(
+    () => noteOperativeHits(noteDoc.data, dialogNoteCode),
+    [noteDoc.data, dialogNoteCode],
+  );
+  const noteQuickCategories = React.useMemo<NoteQuickCategory[]>(() => {
+    return (noteDoc.data?.categories ?? []).flatMap((category) => {
+      const id = Number(category.id);
+      if (!Number.isInteger(id) || id <= 0) return [];
+      const choice = (category.fields ?? []).find((field) => field.kind === "choice");
+      return [{
+        id,
+        name: category.name,
+        dayOnly: category.dayOnly === true,
+        options: (choice?.options ?? []).map((option) => ({ id: option.id, label: option.label })),
+      }];
+    });
+  }, [noteDoc.data]);
+  const insertNoteOperative = async (categoryId: number, optionId: number | null) => {
+    if (!effectiveWorkDate || !noteCode || noteMenuBusy) return;
+    setNoteMenuBusy(true);
+    try {
+      const response = await fetch("/api/handover/quick-entry", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          date: effectiveWorkDate,
+          categoryId,
+          optionId,
+          code: noteCode,
+          street: String((task as any).address ?? "").trim() || null,
+        }),
+      });
+      const body = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(typeof body?.error === "string" ? body.error : "Impossibile aggiungere il task");
+      await noteQueryClient.invalidateQueries({ queryKey: ["/api/handover", "peek", effectiveWorkDate] });
+      setNoteMenu(null);
+      toast({ title: "Note operative", description: `${noteCode} aggiunto` });
+    } catch (error) {
+      toast({
+        title: "Note operative",
+        description: error instanceof Error ? error.message : "Impossibile aggiungere il task",
+        variant: "destructive",
+      });
+    } finally {
+      setNoteMenuBusy(false);
+    }
+  };
   const dialogTriade = useTaskTriade(displayTask, showTaskTriade);
   const taskTriadeId = Number((task as any).task_id ?? (task as any).id);
   const taskTriadeWeight = triadeWeightOf(
@@ -3918,9 +3991,31 @@ const valueFieldClass = (editable: boolean, manual: boolean) =>
                         handleCardClick(e);
                       }
                     }}
+                    onContextMenu={(event) => {
+                      if (!noteOperativeOn || isReadOnly || isDragging || !noteCode) return;
+                      event.preventDefault();
+                      event.stopPropagation();
+                      setNoteMenu({ x: event.clientX, y: event.clientY });
+                    }}
                   >
                     {timelineViolationVisible && <SequenceSummaryViolationIndicator />}
                     {showTriadeBorder && <SequenceSummaryViolationIndicator tone="yellow" />}
+                    {noteHits.length > 0 ? (
+                      <button
+                        type="button"
+                        data-viewer-allow=""
+                        title="Apri le note operative"
+                        aria-label="Apri le note operative"
+                        className="absolute -right-1.5 -top-1.5 z-[38] inline-flex h-4 w-4 items-center justify-center rounded-full border border-custom-blue bg-background text-custom-blue shadow-sm"
+                        onPointerDown={(event) => event.stopPropagation()}
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          requestOpenNoteOperative(effectiveWorkDate);
+                        }}
+                      >
+                        <ClipboardList className="h-2.5 w-2.5" aria-hidden />
+                      </button>
+                    ) : null}
                     {isInTimeline &&
                       executionColorsEnabled &&
                       housekeepingWorkProgress &&
@@ -4275,6 +4370,20 @@ const valueFieldClass = (editable: boolean, manual: boolean) =>
         isDragging: externalIsDragging,
         dragHandleProps: externalDragHandleProps,
       })}
+      {noteMenu ? (
+        <NoteOperativeQuickMenu
+          x={noteMenu.x}
+          y={noteMenu.y}
+          categories={noteQuickCategories}
+          busy={noteMenuBusy}
+          onClose={() => {
+            if (!noteMenuBusy) setNoteMenu(null);
+          }}
+          onPick={(categoryId, optionId) => {
+            void insertNoteOperative(categoryId, optionId);
+          }}
+        />
+      ) : null}
       <Dialog open={isModalOpen} onOpenChange={setIsModalOpen}>
         <DialogContent
           className={cn(
@@ -4410,7 +4519,7 @@ const valueFieldClass = (editable: boolean, manual: boolean) =>
             {isTimelineDetailsDialog && (
               <div className="flex h-full min-h-0 flex-col gap-6 self-stretch">
                 {isTimelineDetailsDialog && (
-                  <div className="relative flex-1 rounded-md border border-border bg-muted/20 p-3">
+                  <div className="relative flex min-h-0 flex-1 flex-col rounded-md border border-border bg-muted/20 p-3">
                     <div className="absolute -top-3 left-3 inline-flex items-center gap-1.5 rounded-t-md rounded-b-sm border border-border bg-background px-2.5 py-0.5 text-[11px] font-extrabold uppercase tracking-wide text-foreground shadow-sm">
                       <Truck className="h-3.5 w-3.5 shrink-0" />
                       <span>Dettagli Logistica</span>
@@ -4422,6 +4531,14 @@ const valueFieldClass = (editable: boolean, manual: boolean) =>
                     )}
 
                     <div className="grid gap-3 pt-2">{logisticsTimelineDetailFields()}</div>
+                    {dialogNoteHits.length > 0 ? (
+                      <div className="mt-3 flex min-h-0 flex-1 flex-col border-t border-border/70 pt-3">
+                        <NoteOperativeTaskPanel
+                          hits={dialogNoteHits}
+                          onOpen={() => requestOpenNoteOperative(effectiveWorkDate)}
+                        />
+                      </div>
+                    ) : null}
                   </div>
                 )}
 
@@ -4479,6 +4596,12 @@ const valueFieldClass = (editable: boolean, manual: boolean) =>
               )}
             >
               {housekeepingTimelineDetailRows()}
+              {!isTimelineDetailsDialog && dialogNoteHits.length > 0 ? (
+                <NoteOperativeTaskPanel
+                  hits={dialogNoteHits}
+                  onOpen={() => requestOpenNoteOperative(effectiveWorkDate)}
+                />
+              ) : null}
               {isTimelineDetailsDialog && (
                 <div className="flex-1 min-h-[1px] shrink-0" aria-hidden="true" />
               )}

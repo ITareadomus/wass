@@ -394,7 +394,7 @@ export default function SystemSettings() {
           <TabsContent value="generali" className="space-y-4">
             <Card>
               <CardHeader>
-                <CardTitle className="text-lg">Passaggio di consegne</CardTitle>
+                <CardTitle className="text-lg">Note Operative</CardTitle>
                 <CardDescription>
                   Il pulsante compare solo sugli account con la beta attiva.
                 </CardDescription>
@@ -402,7 +402,7 @@ export default function SystemSettings() {
               <CardContent>
                 <div className="flex items-center justify-between gap-4">
                   <Label htmlFor="passaggio-consegne-enabled" className="text-sm">
-                    Passaggio di consegne attivo
+                    Note operative attive
                   </Label>
                   <Switch
                     id="passaggio-consegne-enabled"

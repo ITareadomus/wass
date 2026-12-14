@@ -1,6 +1,6 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { apiRequest } from "@/lib/queryClient";
 import { addDays, format, startOfDay } from "date-fns";
 import { it } from "date-fns/locale";
@@ -8,6 +8,7 @@ import { CalendarIcon, ChevronLeft, ChevronRight, ClipboardList, FileText, Loade
 import { useToast } from "@/hooks/use-toast";
 import { isBetaTesterAccess } from "@/lib/auth-role";
 import { usePassaggioConsegneEnabled } from "@/lib/passaggio-consegne-enabled";
+import { noteOperativeOpenDate, useNoteOperativeOpenToken } from "@/lib/note-operative-open";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -31,6 +32,7 @@ import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Textarea } from "@/components/ui/textarea";
+import { noteCategoryTone, noteIndexChipLabel } from "@/lib/note-operative-tone";
 import { cn } from "@/lib/utils";
 
 type CatalogMaterial = { id: number; name: string };
@@ -486,85 +488,6 @@ function EntryFrame({
   );
 }
 
-type CategoryTone = { title: string; header: string; border: string; chip: string };
-
-function indexChipLabel(name: string): string {
-  const label = name.toLocaleLowerCase("it");
-  if (label.includes("ritir") && label.includes("consegn")) return "Ritiri / Consegne";
-  return name;
-}
-
-function categoryTone(name: string, dayOnly = false): CategoryTone {
-  const label = name.toLocaleLowerCase("it");
-  const key = dayOnly
-    ? "gray"
-    : label.includes("note generali")
-      ? "teal"
-      : label.includes("straordinar")
-        ? "purple"
-        : label.includes("non fare") || label.includes("da non")
-          ? "red"
-          : label.includes("svest")
-            ? "blue"
-            : label.includes("ritir") || label.includes("consegn")
-              ? "fuchsia"
-              : label.includes("spostament") || label.includes("ripianif")
-                ? "orange"
-                : label.includes("doppi")
-                  ? "yellow"
-                  : "gray";
-  const tones: Record<string, CategoryTone> = {
-    yellow: {
-      title: "text-yellow-800 dark:text-yellow-200",
-      header: "bg-yellow-100 dark:bg-yellow-950/50",
-      border: "border-yellow-500",
-      chip: "border-yellow-600 bg-yellow-100 text-yellow-900 dark:border-yellow-400 dark:bg-yellow-950 dark:text-yellow-200",
-    },
-    red: {
-      title: "text-red-700 dark:text-red-300",
-      header: "bg-red-100 dark:bg-red-950/50",
-      border: "border-red-500",
-      chip: "border-red-500 bg-red-100 text-red-800 dark:border-red-400 dark:bg-red-950 dark:text-red-200",
-    },
-    blue: {
-      title: "text-blue-800 dark:text-blue-200",
-      header: "bg-blue-100 dark:bg-blue-950/50",
-      border: "border-blue-600",
-      chip: "border-blue-600 bg-blue-100 text-blue-900 dark:border-blue-400 dark:bg-blue-950 dark:text-blue-200",
-    },
-    purple: {
-      title: "text-purple-800 dark:text-purple-200",
-      header: "bg-purple-100 dark:bg-purple-950/50",
-      border: "border-purple-600",
-      chip: "border-purple-600 bg-purple-100 text-purple-900 dark:border-purple-400 dark:bg-purple-950 dark:text-purple-200",
-    },
-    fuchsia: {
-      title: "text-pink-700 dark:text-pink-200",
-      header: "bg-pink-100 dark:bg-pink-950/50",
-      border: "border-pink-500",
-      chip: "border-pink-500 bg-pink-100 text-pink-800 dark:border-pink-400 dark:bg-pink-950 dark:text-pink-200",
-    },
-    orange: {
-      title: "text-orange-800 dark:text-orange-200",
-      header: "bg-orange-100 dark:bg-orange-950/50",
-      border: "border-orange-500",
-      chip: "border-orange-500 bg-orange-100 text-orange-900 dark:border-orange-400 dark:bg-orange-950 dark:text-orange-200",
-    },
-    teal: {
-      title: "text-teal-800 dark:text-teal-200",
-      header: "bg-teal-100 dark:bg-teal-950/50",
-      border: "border-teal-600",
-      chip: "border-teal-600 bg-teal-100 text-teal-900 dark:border-teal-400 dark:bg-teal-950 dark:text-teal-200",
-    },
-    gray: {
-      title: "text-gray-700 dark:text-gray-200",
-      header: "bg-gray-100 dark:bg-gray-900/60",
-      border: "border-gray-400",
-      chip: "border-gray-400 bg-gray-100 text-gray-700 dark:border-gray-500 dark:bg-gray-900 dark:text-gray-200",
-    },
-  };
-  return tones[key];
-}
 
 function Section({
   title,
@@ -581,7 +504,7 @@ function Section({
   actions: ReactNode;
   children: ReactNode;
 }) {
-  const tone = categoryTone(title, dayOnly);
+  const tone = noteCategoryTone(title, dayOnly);
   return (
     <section className={cn("overflow-hidden rounded-2xl border-2 bg-card shadow-sm", tone.border)}>
       <div className={cn("flex flex-wrap items-center gap-3 px-4 py-3.5", tone.header)}>
@@ -616,7 +539,18 @@ function AddButton({ children, onClick }: { children: ReactNode; onClick: () => 
 
 export function PassaggioConsegneButton({ workDate }: { workDate: Date }) {
   const enabled = usePassaggioConsegneEnabled();
+  const queryClient = useQueryClient();
+  const openToken = useNoteOperativeOpenToken();
+  const seenToken = useRef(0);
   const [open, setOpen] = useState(false);
+  const dateKey = format(workDate, "yyyy-MM-dd");
+  useEffect(() => {
+    if (!enabled || !isBetaTesterAccess() || openToken === 0 || openToken === seenToken.current) return;
+    if (noteOperativeOpenDate() !== dateKey) return;
+    seenToken.current = openToken;
+    setOpen(true);
+  }, [enabled, openToken, dateKey]);
+
   if (!enabled || !isBetaTesterAccess()) return null;
 
   return (
@@ -625,14 +559,21 @@ export function PassaggioConsegneButton({ workDate }: { workDate: Date }) {
         type="button"
         data-testid="button-passaggio-consegne"
         data-viewer-allow=""
-        title="Passaggio di consegne"
-        aria-label="Passaggio di consegne"
+        title="Note Operative"
+        aria-label="Note Operative"
         onClick={() => setOpen(true)}
         className="inline-flex h-10 w-10 items-center justify-center rounded-md border-2 border-custom-blue bg-background text-black transition-colors hover:bg-muted dark:text-white"
       >
         <ClipboardList className="h-4 w-4 shrink-0" aria-hidden />
       </button>
-      <PassaggioConsegneDialog open={open} onOpenChange={setOpen} workDate={workDate} />
+      <PassaggioConsegneDialog
+        open={open}
+        onOpenChange={(next) => {
+          setOpen(next);
+          if (!next) void queryClient.invalidateQueries({ queryKey: ["/api/handover", "peek", dateKey] });
+        }}
+        workDate={workDate}
+      />
     </>
   );
 }
@@ -745,19 +686,19 @@ function ReadSheet({ doc }: { doc: HandoverDoc }) {
               type="button"
               className={cn(
                 "rounded-full border px-2.5 py-1 text-xs font-semibold hover:opacity-80",
-                categoryTone(category.name, category.dayOnly).chip,
+                noteCategoryTone(category.name, category.dayOnly).chip,
               )}
               onClick={() => document.getElementById(`handover-cat-${category.id}`)?.scrollIntoView({ behavior: "smooth", block: "start" })}
             >
-              {indexChipLabel(category.name)}
+              {noteIndexChipLabel(category.name)}
             </button>
           ))}
         </div>
       </nav>
       {sections.map(({ category, entries }) => (
-        <section id={`handover-cat-${category.id}`} key={category.id} className={cn("scroll-mt-14 overflow-hidden rounded-2xl border-2 bg-card shadow-sm", categoryTone(category.name, category.dayOnly).border)}>
-          <header className={cn("flex items-center justify-between gap-3 border-b px-4 py-2.5", categoryTone(category.name, category.dayOnly).header, categoryTone(category.name, category.dayOnly).border)}>
-            <h3 className={cn("text-base font-semibold", categoryTone(category.name, category.dayOnly).title)}>{category.name}</h3>
+        <section id={`handover-cat-${category.id}`} key={category.id} className={cn("scroll-mt-14 overflow-hidden rounded-2xl border-2 bg-card shadow-sm", noteCategoryTone(category.name, category.dayOnly).border)}>
+          <header className={cn("flex items-center justify-between gap-3 border-b px-4 py-2.5", noteCategoryTone(category.name, category.dayOnly).header, noteCategoryTone(category.name, category.dayOnly).border)}>
+            <h3 className={cn("text-base font-semibold", noteCategoryTone(category.name, category.dayOnly).title)}>{category.name}</h3>
             <span className="rounded-full bg-background px-2 py-0.5 text-[11px] font-medium text-muted-foreground ring-1 ring-border/80">
               {entries.length}
             </span>
@@ -1150,7 +1091,7 @@ function PassaggioConsegneDialog({
     } catch (error) {
       setStatus("error");
       toast({
-        title: "Passaggio di consegne",
+        title: "Note Operative",
         description: error instanceof Error ? error.message : "Impossibile salvare",
         variant: "destructive",
       });
@@ -1214,7 +1155,7 @@ function PassaggioConsegneDialog({
       } catch (error) {
         if (!alive) return;
         setLoading(false);
-        setLoadError(error instanceof Error ? error.message : "Impossibile leggere il passaggio di consegne");
+        setLoadError(error instanceof Error ? error.message : "Impossibile leggere le note operative");
       }
     });
     return () => {
@@ -1359,7 +1300,7 @@ function PassaggioConsegneDialog({
         if (handoverIsEmpty(data)) setMode("read");
       } catch (error) {
         toast({
-          title: "Passaggio di consegne",
+          title: "Note Operative",
           description: error instanceof Error ? error.message : "Impossibile azzerare",
           variant: "destructive",
         });
@@ -1406,7 +1347,7 @@ function PassaggioConsegneDialog({
                   <ClipboardList className="h-4 w-4" aria-hidden />
                 </span>
                 <div className="min-w-0">
-                  <DialogTitle className="text-lg font-semibold">{doc?.title || "Passaggio di consegne"}</DialogTitle>
+                  <DialogTitle className="text-lg font-semibold">Note Operative</DialogTitle>
                   <DialogDescription className="mt-1">
                     Per il {format(date, "EEEE d MMMM yyyy", { locale: it })}.
                     {statusLabel ? <span className="ml-2">{statusLabel}</span> : null}
@@ -1513,7 +1454,7 @@ function PassaggioConsegneDialog({
                   </div>
                 ) : doc && dayIsEmpty && mode === "read" ? (
                   <div className="mt-4 rounded-2xl border border-dashed border-border/80 bg-card px-6 py-14 text-center">
-                    <p className="text-sm font-medium text-foreground">Il passaggio di consegne è vuoto</p>
+                    <p className="text-sm font-medium text-foreground">Le note operative sono vuote</p>
                     <p className="mt-1 text-sm text-muted-foreground">Non c’è ancora nulla per questa data.</p>
                     <Button
                       type="button"
@@ -1573,8 +1514,8 @@ function PassaggioConsegneDialog({
                       {custom.length === 0 ? null : (
                         <div className="space-y-3 border-t p-3">
                           {custom.map((category) => (
-                            <div key={category.id} className={cn("overflow-hidden rounded-md border-2", categoryTone(category.name, true).border)}>
-                              <div className={cn("flex items-center gap-2 px-3 py-2", categoryTone(category.name, true).header)}>
+                            <div key={category.id} className={cn("overflow-hidden rounded-md border-2", noteCategoryTone(category.name, true).border)}>
+                              <div className={cn("flex items-center gap-2 px-3 py-2", noteCategoryTone(category.name, true).header)}>
                                 <Input
                                   value={category.name}
                                   className="h-9 bg-background text-sm font-medium"
@@ -1628,7 +1569,7 @@ function PassaggioConsegneDialog({
       <AlertDialog open={confirmReset} onOpenChange={setConfirmReset}>
         <AlertDialogContent data-viewer-allow="">
           <AlertDialogHeader>
-            <AlertDialogTitle>Azzera il passaggio di consegne</AlertDialogTitle>
+            <AlertDialogTitle>Azzera le note operative</AlertDialogTitle>
             <AlertDialogDescription>
               Tutte le voci del {format(date, "d MMMM yyyy", { locale: it })} vengono cancellate.
             </AlertDialogDescription>

@@ -2888,12 +2888,34 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   app.get("/api/handover", async (req, res) => {
     try {
-      const { isWorkDate, loadHandover } = await import("./services/handover");
+      const { isWorkDate, loadHandover, peekHandover } = await import("./services/handover");
       const date = String(req.query.date ?? "");
       if (!isWorkDate(date)) return res.status(400).json({ error: "Data non valida" });
-      res.json(await loadHandover(date));
+      res.json(await (req.query.peek === "1" ? peekHandover(date) : loadHandover(date)));
     } catch (error: any) {
-      const { status, body } = handoverError(error, "Impossibile leggere il passaggio di consegne");
+      const { status, body } = handoverError(error, "Impossibile leggere le note operative");
+      res.status(status).json(body);
+    }
+  });
+
+  app.post("/api/handover/quick-entry", async (req, res) => {
+    try {
+      const { isWorkDate, appendHandoverTask } = await import("./services/handover");
+      const date = String(req.body?.date ?? "");
+      if (!isWorkDate(date)) return res.status(400).json({ error: "Data non valida" });
+      const categoryId = Number(req.body?.categoryId);
+      if (!Number.isInteger(categoryId) || categoryId <= 0) {
+        return res.status(400).json({ error: "Scegli una categoria" });
+      }
+      const optionId = req.body?.optionId == null || req.body?.optionId === "" ? null : Number(req.body.optionId);
+      await appendHandoverTask(date, categoryId, {
+        code: String(req.body?.code ?? ""),
+        street: req.body?.street == null ? null : String(req.body.street),
+        optionId: optionId != null && Number.isInteger(optionId) ? optionId : null,
+      });
+      res.json({ ok: true });
+    } catch (error: any) {
+      const { status, body } = handoverError(error, "Impossibile aggiungere il task alle note operative");
       res.status(status).json(body);
     }
   });
@@ -2905,7 +2927,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (!isWorkDate(date)) return res.status(400).json({ error: "Data non valida" });
       res.json(await saveHandover(date, req.body));
     } catch (error: any) {
-      const { status, body } = handoverError(error, "Impossibile salvare il passaggio di consegne");
+      const { status, body } = handoverError(error, "Impossibile salvare le note operative");
       res.status(status).json(body);
     }
   });
@@ -2917,7 +2939,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (!isWorkDate(date)) return res.status(400).json({ error: "Data non valida" });
       res.json(await clearHandover(date));
     } catch (error: any) {
-      const { status, body } = handoverError(error, "Impossibile azzerare il passaggio di consegne");
+      const { status, body } = handoverError(error, "Impossibile azzerare le note operative");
       res.status(status).json(body);
     }
   });

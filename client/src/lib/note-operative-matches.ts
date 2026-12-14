@@ -1,0 +1,123 @@
+export type NoteOperativeEntryView = {
+  choice: string | null;
+  street: string | null;
+  time: string | null;
+  billing: "Sì" | "No" | null;
+  reasons: Array<{ label: string; text: string }>;
+  materials: string[];
+  notes: string[];
+};
+
+export type NoteOperativeHit = {
+  category: string;
+  dayOnly: boolean;
+  entries: NoteOperativeEntryView[];
+};
+
+type Field = {
+  id: number;
+  label: string;
+  kind: string;
+  visibleWhenOptionId: number | null;
+  options: Array<{ id: number; label: string }>;
+};
+
+type Entry = {
+  values?: Record<string, string>;
+  materials?: Array<{ fieldId: number; name: string; quantity: number }>;
+};
+
+type Category = {
+  id?: number;
+  name: string;
+  dayOnly?: boolean;
+  fields?: Field[];
+  entries?: Entry[];
+};
+
+export type NoteOperativeDoc = {
+  categories?: Category[];
+};
+
+function codeKey(value: string): string {
+  const trimmed = value.trim().toLowerCase();
+  const digits = trimmed.replace(/^0+/, "");
+  return digits || trimmed;
+}
+
+function textOf(entry: Entry, fieldId: number): string {
+  return String(entry.values?.[String(fieldId)] ?? "").trim();
+}
+
+function fieldVisible(field: Field, entry: Entry, fields: Field[]): boolean {
+  if (field.visibleWhenOptionId == null) return true;
+  const owner = fields.find((item) => item.options.some((option) => option.id === field.visibleWhenOptionId));
+  if (!owner) return false;
+  return textOf(entry, owner.id) === String(field.visibleWhenOptionId);
+}
+
+function entryView(category: Category, entry: Entry): { code: string; view: NoteOperativeEntryView } {
+  const fields = category.fields ?? [];
+  const visible = fields.filter((field) => fieldVisible(field, entry, fields));
+  const codeField = visible.find((field) => field.kind === "adam_code");
+  const view: NoteOperativeEntryView = {
+    choice: null,
+    street: null,
+    time: null,
+    billing: null,
+    reasons: [],
+    materials: [],
+    notes: [],
+  };
+  for (const field of visible) {
+    if (field.kind === "adam_code") continue;
+    if (field.kind === "materials") {
+      view.materials.push(
+        ...(entry.materials ?? [])
+          .filter((line) => line.fieldId === field.id && line.quantity > 0 && line.name.trim())
+          .map((line) => (line.quantity > 1 ? `${line.name.trim()} × ${line.quantity}` : line.name.trim())),
+      );
+      continue;
+    }
+    const value = textOf(entry, field.id);
+    if (!value) continue;
+    if (field.kind === "choice") {
+      view.choice = field.options.find((option) => String(option.id) === value)?.label ?? null;
+      continue;
+    }
+    if (field.kind === "yes_no") {
+      view.billing = value === "1" ? "Sì" : value === "0" ? "No" : null;
+      continue;
+    }
+    if (field.kind === "time") {
+      view.time = value;
+      continue;
+    }
+    if (field.kind === "street") {
+      view.street = value;
+      continue;
+    }
+    if (field.kind === "long_text") {
+      view.notes.push(value);
+      continue;
+    }
+    if (field.kind === "text") view.reasons.push({ label: field.label, text: value });
+  }
+  return { code: codeField ? textOf(entry, codeField.id) : "", view };
+}
+
+export function noteOperativeHits(doc: NoteOperativeDoc | null | undefined, logisticCode: string): NoteOperativeHit[] {
+  const wanted = codeKey(logisticCode);
+  if (!wanted || !doc?.categories) return [];
+  const hits: NoteOperativeHit[] = [];
+  for (const category of doc.categories) {
+    const entries: NoteOperativeEntryView[] = [];
+    for (const entry of category.entries ?? []) {
+      const read = entryView(category, entry);
+      if (!read.code || codeKey(read.code) !== wanted) continue;
+      entries.push(read.view);
+    }
+    if (entries.length) hits.push({ category: category.name, dayOnly: category.dayOnly === true, entries });
+  }
+  return hits;
+}

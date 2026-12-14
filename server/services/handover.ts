@@ -167,7 +167,7 @@ async function readSettings(conn: mysql.Connection): Promise<{ title: string; ma
   const map = new Map(rows.map((row) => [String(row.setting_key), String(row.setting_value ?? "")]));
   const parsed = Number(map.get("max_extra_categories"));
   return {
-    title: map.get("title")?.trim() || "Passaggio di consegne",
+    title: map.get("title")?.trim() || "Note Operative",
     maxExtraCategories: Number.isInteger(parsed) && parsed >= 0 ? parsed : 5,
   };
 }
@@ -294,11 +294,82 @@ export async function loadHandover(date: string): Promise<HandoverDocument> {
     const settings = await readSettings(conn);
     return {
       date,
-      title: settings.title,
+      title: "Note Operative",
       maxExtraCategories: settings.maxExtraCategories,
       materials: await listMaterials(conn),
       categories: await loadCategories(conn, handoverId),
     };
+  });
+}
+
+/** Lettura senza creare la riga del giorno. Serve alle card dei task. */
+export async function peekHandover(date: string): Promise<HandoverDocument> {
+  if (!isWorkDate(date)) throw new HandoverError(400, "Data non valida");
+  return withConn(async (conn) => {
+    const settings = await readSettings(conn);
+    const [existing] = await conn.query<RowDataPacket[]>(`SELECT id FROM app_handover WHERE work_date = ?`, [date]);
+    if (!existing[0]) {
+      return {
+        date,
+        title: "Note Operative",
+        maxExtraCategories: settings.maxExtraCategories,
+        materials: [],
+        categories: await loadCategories(conn, -1),
+      };
+    }
+    return {
+      date,
+      title: "Note Operative",
+      maxExtraCategories: settings.maxExtraCategories,
+      materials: await listMaterials(conn),
+      categories: await loadCategories(conn, asNumber(existing[0].id)),
+    };
+  });
+}
+
+export async function appendHandoverTask(
+  date: string,
+  categoryId: number,
+  input: { code: string; street?: string | null; optionId?: number | null },
+): Promise<{ ok: true }> {
+  if (!isWorkDate(date)) throw new HandoverError(400, "Data non valida");
+  const code = input.code.trim();
+  if (!code) throw new HandoverError(400, "Manca il codice ADAM");
+  return withTx(async (conn) => {
+    const handoverId = await ensureHandover(conn, date);
+    const fields = (await readFieldMap(conn, handoverId)).get(categoryId);
+    if (!fields) throw new HandoverError(400, "Sezione sconosciuta");
+    const codeField = fields.find((field) => field.kind === "adam_code");
+    const streetField = fields.find((field) => field.kind === "street");
+    const choiceField = fields.find((field) => field.kind === "choice");
+    if (choiceField && choiceField.optionIds.size > 0) {
+      if (input.optionId == null || !choiceField.optionIds.has(input.optionId)) {
+        throw new HandoverError(400, "Scegli il tipo");
+      }
+    }
+    const [maxRow] = await conn.query<RowDataPacket[]>(
+      `SELECT COALESCE(MAX(sort_order), 0) AS n FROM app_handover_entry WHERE handover_id = ? AND category_id = ?`,
+      [handoverId, categoryId],
+    );
+    const [inserted] = await conn.query<ResultSetHeader>(
+      `INSERT INTO app_handover_entry (handover_id, category_id, sort_order) VALUES (?, ?, ?)`,
+      [handoverId, categoryId, asNumber(maxRow[0]?.n) + 10],
+    );
+    const entryId = asNumber(inserted.insertId);
+    const values: Array<[number, string]> = [];
+    if (codeField) values.push([codeField.id, code]);
+    const street = input.street?.trim();
+    if (streetField && street) values.push([streetField.id, street]);
+    if (choiceField && input.optionId != null) values.push([choiceField.id, String(input.optionId)]);
+    for (const [fieldId, value] of values) {
+      await conn.query(`INSERT INTO app_handover_value (entry_id, field_id, value) VALUES (?, ?, ?)`, [
+        entryId,
+        fieldId,
+        value,
+      ]);
+    }
+    await conn.query(`UPDATE app_handover SET updated_at = NOW() WHERE id = ?`, [handoverId]);
+    return { ok: true };
   });
 }
 
