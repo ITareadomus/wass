@@ -46,6 +46,7 @@ import {
 import { minutesToScheduleClock, taskScheduleFloor } from "@shared/housekeeping-start-shift";
 import { countedCleaningMinutes, timelineBarDurationLabel } from "@shared/operation-base-duration";
 import { SequenceSummaryViolationIndicator } from "@/components/sequence-summary-violation-indicator";
+import { ignoreTriadeMismatch, useTriadeMismatchIgnored } from "@/lib/triade-mismatch-ignore";
 import { StructureAccessKeyTypeField } from "@/components/structure-access-key-type";
 import {
   DIALOG_SECTION_CORNER_BADGE_WRAP_CLASS,
@@ -455,6 +456,8 @@ export interface TaskCardProps {
   showExecutionStatusColors?: boolean;
   /** Livello triade del cleaner della riga, già risolto in timeline. */
   cleanerTriade?: CleanerTriadeLevel | null;
+  /** Ruolo del cleaner della riga. La formatrice non ha il bordo giallo della triade. */
+  cleanerRole?: string | null;
   /** Logistica: ultimo task aperto o compilato di questo autista. */
   latestExecution?: boolean;
 }
@@ -641,6 +644,7 @@ export default function TaskCard({
   onLogisticsTimelineMutated,
   showExecutionStatusColors,
   cleanerTriade,
+  cleanerRole = null,
   latestExecution = false,
 }: TaskCardProps) {
   const effectiveWorkDate = workDate || getSelectedWorkDateForScope(operationsScope);
@@ -1304,12 +1308,19 @@ const valueFieldClass = (editable: boolean, manual: boolean) =>
         cleanerId != null ? dayCleanerTriade.overrides[Number(cleanerId)] ?? null : null,
       );
   const triadeLevelsReady = cardTriade !== undefined && dayTaskTriade.ready && dayCleanerTriade.ready;
+  const formatoreCleaner = cleanerRole === "Formatore";
   const triadeMismatch =
     showTriadeWarning &&
+    !formatoreCleaner &&
     triadeLevelsReady &&
     taskTriadeWeight != null &&
     cleanerTriadeWeight != null &&
     taskTriadeWeight > cleanerTriadeWeight;
+  const triadeBorderIgnored = useTriadeMismatchIgnored(
+    effectiveWorkDate,
+    cleanerId,
+    Number.isFinite(taskTriadeId) ? taskTriadeId : null,
+  );
   const triadeMismatchText = triadeMismatch
     ? triadeMismatchMessage(dayTaskTriade.levels, taskTriadeWeight, cleanerTriadeWeight)
     : null;
@@ -2976,6 +2987,7 @@ const valueFieldClass = (editable: boolean, manual: boolean) =>
     isInTimeline &&
     !hasHousekeepingExecutionStatusColor(housekeepingExecutionStatus) &&
     !(operationsScope === "logistics" && hasLogisticsExecutionStatusColor(logisticsExecutionStatus));
+  const showTriadeBorder = triadeMismatch && !triadeBorderIgnored && !timelineViolationVisible;
 
   // Dialog dettagli: ricalcola le violazioni sulla task attualmente mostrata (frecce prev/next).
   const dialogTimelineViolationMessages = (() => {
@@ -3005,8 +3017,14 @@ const valueFieldClass = (editable: boolean, manual: boolean) =>
     dialogTriade === undefined ? undefined : dialogTriade.triade,
     Number.isFinite(dialogTaskId) ? dayTaskTriade.overrides[dialogTaskId] ?? null : null,
   );
+  const dialogTriadeIgnored = useTriadeMismatchIgnored(
+    effectiveWorkDate,
+    cleanerId,
+    Number.isFinite(dialogTaskId) ? dialogTaskId : null,
+  );
   const dialogTriadeMismatchText =
     showTriadeWarning &&
+    !formatoreCleaner &&
     isModalOpen &&
     dialogTriade !== undefined &&
     dayTaskTriade.ready &&
@@ -3873,7 +3891,7 @@ const valueFieldClass = (editable: boolean, manual: boolean) =>
                       isSelected && isMultiSelectMode && "z-[1] ring-2 ring-sky-500 ring-inset",
                       isOverdue && timelineViolationVisible && "task-violation-outline",
                       latestExecution && "task-latest-execution-outline",
-                      triadeMismatch && "task-triade-mismatch-outline",
+                      showTriadeBorder && "task-triade-mismatch-outline",
                       isInTimeline &&
                         executionColorsEnabled &&
                         housekeepingWorkProgress &&
@@ -3910,7 +3928,7 @@ const valueFieldClass = (editable: boolean, manual: boolean) =>
                     }}
                   >
                     {timelineViolationVisible && <SequenceSummaryViolationIndicator />}
-                    {triadeMismatch && <SequenceSummaryViolationIndicator tone="yellow" />}
+                    {showTriadeBorder && <SequenceSummaryViolationIndicator tone="yellow" />}
                     {isInTimeline &&
                       executionColorsEnabled &&
                       housekeepingWorkProgress &&
@@ -4200,7 +4218,7 @@ const valueFieldClass = (editable: boolean, manual: boolean) =>
                         {timelineViolationShortLabels.join(" · ")}
                       </p>
                     )}
-                    {triadeMismatchText && (
+                    {showTriadeBorder && triadeMismatchText && (
                       <p className="w-full text-center text-xs font-semibold text-amber-700 dark:text-amber-300">
                         {triadeMismatchText}
                       </p>
@@ -4354,9 +4372,23 @@ const valueFieldClass = (editable: boolean, manual: boolean) =>
           </DialogHeader>
 
           {dialogTriadeMismatchText && (
-            <div className="rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-900 dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-200">
-              <p className="font-semibold">Livello triade</p>
-              <p className="mt-1">{dialogTriadeMismatchText}</p>
+            <div className="flex items-start justify-between gap-3 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-900 dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-200">
+              <div>
+                <p className="font-semibold">Livello triade</p>
+                <p className="mt-1">{dialogTriadeMismatchText}</p>
+              </div>
+              {!dialogTriadeIgnored && cleanerId != null && Number.isFinite(dialogTaskId) ? (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  data-viewer-allow=""
+                  className="shrink-0 border-2 border-amber-700 bg-background text-amber-900 hover:bg-background hover:text-amber-900 dark:border-amber-400 dark:text-amber-200 dark:hover:text-amber-200"
+                  onClick={() => ignoreTriadeMismatch(effectiveWorkDate, cleanerId, dialogTaskId)}
+                >
+                  Ignora
+                </Button>
+              ) : null}
             </div>
           )}
           {dialogTimelineViolationMessages.length > 0 && (
