@@ -1316,11 +1316,7 @@ const valueFieldClass = (editable: boolean, manual: boolean) =>
     taskTriadeWeight != null &&
     cleanerTriadeWeight != null &&
     taskTriadeWeight > cleanerTriadeWeight;
-  const triadeBorderIgnored = useTriadeMismatchIgnored(
-    effectiveWorkDate,
-    cleanerId,
-    Number.isFinite(taskTriadeId) ? taskTriadeId : null,
-  );
+  const triadeBorderIgnored = useTriadeMismatchIgnored(effectiveWorkDate);
   const triadeMismatchText = triadeMismatch
     ? triadeMismatchMessage(dayTaskTriade.levels, taskTriadeWeight, cleanerTriadeWeight)
     : null;
@@ -3017,11 +3013,7 @@ const valueFieldClass = (editable: boolean, manual: boolean) =>
     dialogTriade === undefined ? undefined : dialogTriade.triade,
     Number.isFinite(dialogTaskId) ? dayTaskTriade.overrides[dialogTaskId] ?? null : null,
   );
-  const dialogTriadeIgnored = useTriadeMismatchIgnored(
-    effectiveWorkDate,
-    cleanerId,
-    Number.isFinite(dialogTaskId) ? dialogTaskId : null,
-  );
+  const dialogTriadeIgnored = triadeBorderIgnored;
   const dialogTriadeMismatchText =
     showTriadeWarning &&
     !formatoreCleaner &&
@@ -4377,14 +4369,14 @@ const valueFieldClass = (editable: boolean, manual: boolean) =>
                 <p className="font-semibold">Livello triade</p>
                 <p className="mt-1">{dialogTriadeMismatchText}</p>
               </div>
-              {!dialogTriadeIgnored && cleanerId != null && Number.isFinite(dialogTaskId) ? (
+              {!dialogTriadeIgnored ? (
                 <Button
                   type="button"
                   variant="outline"
                   size="sm"
                   data-viewer-allow=""
                   className="shrink-0 border-2 border-amber-700 bg-background text-amber-900 hover:bg-background hover:text-amber-900 dark:border-amber-400 dark:text-amber-200 dark:hover:text-amber-200"
-                  onClick={() => ignoreTriadeMismatch(effectiveWorkDate, cleanerId, dialogTaskId)}
+                  onClick={() => ignoreTriadeMismatch(effectiveWorkDate)}
                 >
                   Ignora
                 </Button>
