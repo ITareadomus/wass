@@ -6,7 +6,7 @@ import { Calendar } from "@/components/ui/calendar";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
-import { Users, CalendarIcon, ArrowLeft, Save, UserPlus, Search, RefreshCw, AlertTriangle, Truck, Bike, BarChart3, KeyRound } from "lucide-react";
+import { Users, CalendarIcon, ArrowLeft, Save, UserPlus, Search, RefreshCw, AlertTriangle, Truck, Bike, BarChart3, KeyRound, Download } from "lucide-react";
 import TimelineFloatingPanel from "@/components/timeline/timeline-floating-panel";
 import AssignmentTaskStatisticsPanel, {
   computeAssignmentTaskStatisticsFromTasks,
@@ -1335,6 +1335,37 @@ export default function Convocazioni() {
     }
   };
 
+  const downloadConvocazioni = () => {
+    const selected = filteredCleaners.filter((cleaner) => selectedCleaners.has(cleaner.id));
+    if (selected.length === 0) {
+      toast({
+        title: "Nessun convocato",
+        description: "Seleziona almeno una persona.",
+      });
+      return;
+    }
+    const groups = new Map<string, string[]>();
+    for (const person of selected) {
+      const time = (person.start_time || "10:00").slice(0, 5);
+      const name = `${person.name} ${person.lastname}`.replace(/\s+/g, " ").trim().toUpperCase();
+      const list = groups.get(time) ?? [];
+      list.push(name);
+      groups.set(time, list);
+    }
+    const lines = [`CONVOCAZIONI ${format(selectedDate, "dd/MM/yy")}`];
+    for (const time of [...groups.keys()].sort()) {
+      lines.push(`ORE ${time}`);
+      lines.push(...(groups.get(time) ?? []).sort((a, b) => a.localeCompare(b, "it")));
+    }
+    const blob = new Blob([`${lines.join("\n")}\n`], { type: "text/plain;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `convocazioni-${format(selectedDate, "dd-MM-yy")}.txt`;
+    link.click();
+    URL.revokeObjectURL(url);
+  };
+
   return (
     <div className="convocazioni-page h-[calc(100dvh-3.5rem-1px)] overflow-hidden bg-background text-foreground md:h-[calc(100dvh-3.75rem-1px)]">
       <div className="flex h-full w-full min-w-0 flex-col overflow-x-hidden px-4 pb-6 pt-3">
@@ -1391,6 +1422,16 @@ export default function Convocazioni() {
                 </PopoverContent>
               </Popover>
             </div>
+            <Button
+              type="button"
+              variant="outline"
+              data-viewer-allow=""
+              className="border-2 border-custom-blue"
+              onClick={downloadConvocazioni}
+            >
+              <Download className="mr-2 h-4 w-4" />
+              Scarica
+            </Button>
           </div>
 
             {/* Barra Contatore */}
