@@ -2685,6 +2685,13 @@ export class PgDailyAssignmentsService {
   async loadContainers(workDate: string, scope: string | null = 'housekeeping'): Promise<any | null> {
     try {
       const normalizedScope = this.normalizeScope(scope);
+      if (normalizedScope !== "alg-test") {
+        try {
+          await this.ensureCancelledTaskContainerLocks(workDate);
+        } catch (lockError) {
+          console.warn("⚠️ PG: lock Task Annullati al caricamento containers:", lockError);
+        }
+      }
       const containersTable = containersTableFor(normalizedScope);
       const result = await query(
         `SELECT * FROM ${containersTable} WHERE work_date = $1 AND ${this.scopeClause(normalizedScope)} ORDER BY priority, task_id`,
@@ -3177,6 +3184,13 @@ export class PgDailyAssignmentsService {
 
       await client.query('COMMIT');
       console.log(`✅ PG: Containers salvati per ${workDate} (${totalInserted} task)`);
+      if (normalizedScope !== "alg-test") {
+        try {
+          await this.ensureCancelledTaskContainerLocks(workDate);
+        } catch (lockError) {
+          console.warn("⚠️ PG: lock Task Annullati dopo salvataggio containers:", lockError);
+        }
+      }
       return true;
     } catch (error) {
       await client.query('ROLLBACK');
@@ -3370,6 +3384,82 @@ export class PgDailyAssignmentsService {
       );
     }
     return lockedCount;
+  }
+
+  /**
+   * Codici ADAM scritti in Note Operative → Task Annullati: lock automatico sui container della giornata.
+   * Uno sblocco manuale resta, perché il lock si inserisce solo se la riga non esiste.
+   */
+  async ensureCancelledTaskContainerLocks(workDate: string): Promise<{ lockedTaskIds: number[]; releasedTaskIds: number[] }> {
+    await this.ensureTaskLocksTable();
+    const { listCancelledAdamCodes } = await import("./handover");
+    const codes = await listCancelledAdamCodes(workDate);
+    const reason = "Task Annullati";
+    const codeKey = `CASE
+      WHEN ltrim(lower(btrim(CAST(logistic_code AS TEXT))), '0') = '' THEN lower(btrim(CAST(logistic_code AS TEXT)))
+      ELSE ltrim(lower(btrim(CAST(logistic_code AS TEXT))), '0')
+    END`;
+    const inDay = `
+      SELECT task_id FROM daily_containers
+      WHERE work_date = $1 AND (scope = 'housekeeping' OR scope = 'office' OR scope IS NULL)
+        AND ${codeKey} = ANY($2::text[])
+      UNION
+      SELECT task_id FROM daily_assignments_current
+      WHERE work_date = $1 AND (scope = 'housekeeping' OR scope = 'office' OR scope IS NULL)
+        AND ${codeKey} = ANY($2::text[])
+    `;
+
+    await query(
+      `INSERT INTO daily_task_locks (work_date, task_id, locked, locked_reason, locked_by, updated_at)
+       SELECT $1, task_id, true, $3, 'system', NOW()
+       FROM (
+         SELECT DISTINCT task_id FROM (${inDay}) src WHERE task_id IS NOT NULL
+       ) wanted
+       ON CONFLICT (work_date, task_id) DO NOTHING`,
+      [workDate, codes, reason],
+    );
+
+    const released = await query(
+      `DELETE FROM daily_task_locks l
+       WHERE l.work_date = $1 AND l.locked_reason = $3
+         AND NOT EXISTS (
+           SELECT 1 FROM (${inDay}) wanted WHERE wanted.task_id = l.task_id
+         )
+       RETURNING l.task_id`,
+      [workDate, codes, reason],
+    );
+
+    await query(
+      `UPDATE daily_containers c
+       SET locked = true, locked_reason = $2, updated_at = NOW()
+       FROM daily_task_locks l
+       WHERE c.work_date = $1 AND l.work_date = $1 AND c.task_id = l.task_id
+         AND l.locked = true AND l.locked_reason = $2
+         AND (c.scope = 'housekeeping' OR c.scope = 'office' OR c.scope IS NULL)`,
+      [workDate, reason],
+    );
+
+    await query(
+      `UPDATE daily_containers
+       SET locked = false, locked_reason = NULL, updated_at = NOW()
+       WHERE work_date = $1 AND locked_reason = $2
+         AND (scope = 'housekeeping' OR scope = 'office' OR scope IS NULL)
+         AND task_id NOT IN (
+           SELECT task_id FROM daily_task_locks
+           WHERE work_date = $1 AND locked = true AND locked_reason = $2
+         )`,
+      [workDate, reason],
+    );
+
+    const locked = await query(
+      `SELECT task_id FROM daily_task_locks WHERE work_date = $1 AND locked = true AND locked_reason = $2`,
+      [workDate, reason],
+    );
+
+    return {
+      lockedTaskIds: locked.rows.map((row: { task_id: number }) => Number(row.task_id)),
+      releasedTaskIds: released.rows.map((row: { task_id: number }) => Number(row.task_id)),
+    };
   }
 
   async updateLogisticsContainerTaskKind(

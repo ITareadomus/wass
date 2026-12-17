@@ -2920,6 +2920,51 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
+  app.post("/api/handover/packages", async (req, res) => {
+    try {
+      const { createHandoverPackage } = await import("./services/handover");
+      res.status(201).json(await createHandoverPackage(req.body?.name, req.body?.items));
+    } catch (error: any) {
+      const { status, body } = handoverError(error, "Impossibile creare il pacchetto");
+      res.status(status).json(body);
+    }
+  });
+
+  app.patch("/api/handover/packages/:id", async (req, res) => {
+    try {
+      const { updateHandoverPackage } = await import("./services/handover");
+      const packageId = Number(req.params.id);
+      res.json(await updateHandoverPackage(packageId, req.body?.name, req.body?.items));
+    } catch (error: any) {
+      const { status, body } = handoverError(error, "Impossibile modificare il pacchetto");
+      res.status(status).json(body);
+    }
+  });
+
+  app.delete("/api/handover/packages/:id", async (req, res) => {
+    try {
+      const { retireHandoverPackage } = await import("./services/handover");
+      const packageId = Number(req.params.id);
+      await retireHandoverPackage(packageId);
+      res.json({ ok: true });
+    } catch (error: any) {
+      const { status, body } = handoverError(error, "Impossibile togliere il pacchetto");
+      res.status(status).json(body);
+    }
+  });
+
+  app.delete("/api/handover/materials/:id", async (req, res) => {
+    try {
+      const { retireHandoverMaterial } = await import("./services/handover");
+      const materialId = Number(req.params.id);
+      await retireHandoverMaterial(materialId);
+      res.json({ ok: true });
+    } catch (error: any) {
+      const { status, body } = handoverError(error, "Impossibile togliere il materiale");
+      res.status(status).json(body);
+    }
+  });
+
   app.put("/api/handover", async (req, res) => {
     try {
       const { isWorkDate, saveHandover } = await import("./services/handover");

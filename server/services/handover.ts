@@ -47,6 +47,7 @@ export type HandoverField = {
 export type HandoverMaterialLine = {
   fieldId: number;
   materialId: number | null;
+  packageId: number | null;
   name: string;
   quantity: number;
 };
@@ -66,11 +67,16 @@ export type HandoverCategory = {
 
 export type HandoverMaterial = { id: number; name: string };
 
+export type HandoverPackageItem = { materialId: number; name: string; quantity: number };
+
+export type HandoverPackage = { id: number; name: string; items: HandoverPackageItem[] };
+
 export type HandoverDocument = {
   date: string;
   title: string;
   maxExtraCategories: number;
   materials: HandoverMaterial[];
+  packages: HandoverPackage[];
   categories: HandoverCategory[];
 };
 
@@ -157,9 +163,38 @@ async function ensureHandover(conn: mysql.Connection, date: string): Promise<num
 
 async function listMaterials(conn: mysql.Connection): Promise<HandoverMaterial[]> {
   const [rows] = await conn.query<RowDataPacket[]>(
-    `SELECT id, name FROM app_handover_material WHERE active = 1 ORDER BY sort_order, id`,
+    `SELECT id, name FROM app_handover_material WHERE deleted_at IS NULL ORDER BY sort_order, id`,
   );
   return rows.map((row) => ({ id: asNumber(row.id), name: String(row.name ?? "") }));
+}
+
+async function listPackages(conn: mysql.Connection): Promise<HandoverPackage[]> {
+  const [rows] = await conn.query<RowDataPacket[]>(
+    `SELECT p.id, p.name, i.material_id, m.name AS material_name, i.quantity
+     FROM app_handover_material_package p
+     LEFT JOIN app_handover_material_package_item i ON i.package_id = p.id
+     LEFT JOIN app_handover_material m ON m.id = i.material_id AND m.deleted_at IS NULL
+     WHERE p.deleted_at IS NULL
+     ORDER BY p.sort_order, p.id, i.id`,
+  );
+  const packages: HandoverPackage[] = [];
+  const byId = new Map<number, HandoverPackage>();
+  for (const row of rows) {
+    const id = asNumber(row.id);
+    let pack = byId.get(id);
+    if (!pack) {
+      pack = { id, name: String(row.name ?? ""), items: [] };
+      byId.set(id, pack);
+      packages.push(pack);
+    }
+    if (row.material_id == null || row.material_name == null) continue;
+    pack.items.push({
+      materialId: asNumber(row.material_id),
+      name: String(row.material_name),
+      quantity: asNumber(row.quantity),
+    });
+  }
+  return packages;
 }
 
 async function readSettings(conn: mysql.Connection): Promise<{ title: string; maxExtraCategories: number }> {
@@ -254,9 +289,12 @@ async function loadCategories(conn: mysql.Connection, handoverId: number): Promi
       entryIds,
     );
     const [materialRows] = await conn.query<RowDataPacket[]>(
-      `SELECT entry_id, field_id, material_id, name, quantity
-       FROM app_handover_entry_material
-       WHERE entry_id IN (${marks})`,
+      `SELECT em.entry_id, em.field_id, em.material_id, em.package_id, COALESCE(p.name, em.name) AS name, em.quantity
+       FROM app_handover_entry_material em
+       LEFT JOIN app_handover_material m ON m.id = em.material_id
+       LEFT JOIN app_handover_material_package p ON p.id = em.package_id AND p.deleted_at IS NULL
+       WHERE em.entry_id IN (${marks})
+         AND (em.material_id IS NULL OR m.deleted_at IS NULL)`,
       entryIds,
     );
     const entryById = new Map<number, { values: Record<string, string>; materials: HandoverMaterialLine[] }>();
@@ -274,6 +312,7 @@ async function loadCategories(conn: mysql.Connection, handoverId: number): Promi
       entry.materials.push({
         fieldId: asNumber(row.field_id),
         materialId: row.material_id == null ? null : asNumber(row.material_id),
+        packageId: row.package_id == null ? null : asNumber(row.package_id),
         name: String(row.name ?? ""),
         quantity: asNumber(row.quantity),
       });
@@ -297,6 +336,7 @@ export async function loadHandover(date: string): Promise<HandoverDocument> {
       title: "Note Operative",
       maxExtraCategories: settings.maxExtraCategories,
       materials: await listMaterials(conn),
+      packages: await listPackages(conn),
       categories: await loadCategories(conn, handoverId),
     };
   });
@@ -314,6 +354,7 @@ export async function peekHandover(date: string): Promise<HandoverDocument> {
         title: "Note Operative",
         maxExtraCategories: settings.maxExtraCategories,
         materials: [],
+        packages: await listPackages(conn),
         categories: await loadCategories(conn, -1),
       };
     }
@@ -322,20 +363,61 @@ export async function peekHandover(date: string): Promise<HandoverDocument> {
       title: "Note Operative",
       maxExtraCategories: settings.maxExtraCategories,
       materials: await listMaterials(conn),
+      packages: await listPackages(conn),
       categories: await loadCategories(conn, asNumber(existing[0].id)),
     };
   });
+}
+
+const CANCELLED_TASKS_CATEGORY = "Task Annullati";
+
+export function adamCodeKey(value: string): string {
+  const trimmed = value.trim().toLowerCase();
+  const digits = trimmed.replace(/^0+/, "");
+  return digits || trimmed;
+}
+
+export async function listCancelledAdamCodes(date: string): Promise<string[]> {
+  if (!isWorkDate(date)) return [];
+  return withConn(async (conn) => {
+    const [rows] = await conn.query<RowDataPacket[]>(
+      `SELECT v.value
+       FROM app_handover h
+       JOIN app_handover_entry e ON e.handover_id = h.id
+       JOIN app_handover_category c ON c.id = e.category_id AND c.active = 1 AND c.name = ?
+       JOIN app_handover_value v ON v.entry_id = e.id
+       JOIN app_handover_field f ON f.id = v.field_id AND f.kind = 'adam_code'
+       WHERE h.work_date = ?`,
+      [CANCELLED_TASKS_CATEGORY, date],
+    );
+    const keys = new Set<string>();
+    for (const row of rows) {
+      const key = adamCodeKey(String(row.value ?? ""));
+      if (key) keys.add(key);
+    }
+    return [...keys];
+  });
+}
+
+async function syncCancelledContainerLocks(date: string): Promise<{ lockedTaskIds: number[]; releasedTaskIds: number[] }> {
+  try {
+    const { pgDailyAssignmentsService } = await import("./pg-daily-assignments-service");
+    return await pgDailyAssignmentsService.ensureCancelledTaskContainerLocks(date);
+  } catch (error) {
+    console.warn("Lock Task Annullati non applicato", error);
+    return { lockedTaskIds: [], releasedTaskIds: [] };
+  }
 }
 
 export async function appendHandoverTask(
   date: string,
   categoryId: number,
   input: { code: string; street?: string | null; optionId?: number | null },
-): Promise<{ ok: true }> {
+): Promise<{ ok: true; lockedTaskIds: number[]; releasedTaskIds: number[] }> {
   if (!isWorkDate(date)) throw new HandoverError(400, "Data non valida");
   const code = input.code.trim();
   if (!code) throw new HandoverError(400, "Manca il codice ADAM");
-  return withTx(async (conn) => {
+  const saved = await withTx(async (conn) => {
     const handoverId = await ensureHandover(conn, date);
     const fields = (await readFieldMap(conn, handoverId)).get(categoryId);
     if (!fields) throw new HandoverError(400, "Sezione sconosciuta");
@@ -369,8 +451,10 @@ export async function appendHandoverTask(
       ]);
     }
     await conn.query(`UPDATE app_handover SET updated_at = NOW() WHERE id = ?`, [handoverId]);
-    return { ok: true };
+    return { ok: true as const };
   });
+  const locks = await syncCancelledContainerLocks(date);
+  return { ...saved, ...locks };
 }
 
 function assertRecord(value: unknown, label: string): Record<string, unknown> {
@@ -407,6 +491,15 @@ function fieldIsVisible(field: FieldRow, values: Record<string, string>, optionO
   return values[String(ownerFieldId)] === String(field.visibleWhenOptionId);
 }
 
+async function resolvePackage(conn: mysql.Connection, packageId: number): Promise<{ id: number; name: string }> {
+  const [rows] = await conn.query<RowDataPacket[]>(
+    `SELECT id, name FROM app_handover_material_package WHERE id = ? AND deleted_at IS NULL`,
+    [packageId],
+  );
+  if (!rows[0]) throw new HandoverError(400, "Pacchetto non trovato");
+  return { id: asNumber(rows[0].id), name: String(rows[0].name ?? "") };
+}
+
 async function resolveMaterial(
   conn: mysql.Connection,
   materialId: number | null,
@@ -421,26 +514,26 @@ async function resolveMaterial(
       [materialId],
     );
     if (rows[0]) {
-      if (Number(rows[0].active ?? 1) === 0) {
-        await conn.query(`UPDATE app_handover_material SET active = 1 WHERE id = ?`, [materialId]);
-      }
       return { id: asNumber(rows[0].id), name: String(rows[0].name ?? trimmed) };
     }
   }
-  const [byName] = await conn.query<RowDataPacket[]>(
-    `SELECT id, name, active FROM app_handover_material WHERE name = ? LIMIT 1`,
+    const [byName] = await conn.query<RowDataPacket[]>(
+    `SELECT id, name, active, deleted_at FROM app_handover_material WHERE name = ? LIMIT 1`,
     [trimmed],
   );
   if (byName[0]) {
-    if (Number(byName[0].active) === 0) {
-      await conn.query(`UPDATE app_handover_material SET active = 1 WHERE id = ?`, [byName[0].id]);
+    if (byName[0].deleted_at != null || Number(byName[0].active) === 0) {
+      await conn.query(
+        `UPDATE app_handover_material SET active = 1, deleted_at = NULL WHERE id = ?`,
+        [byName[0].id],
+      );
     }
     return { id: asNumber(byName[0].id), name: String(byName[0].name ?? trimmed) };
   }
   const [maxRow] = await conn.query<RowDataPacket[]>(`SELECT COALESCE(MAX(sort_order), 0) AS n FROM app_handover_material`);
   try {
     const [inserted] = await conn.query<ResultSetHeader>(
-      `INSERT INTO app_handover_material (name, sort_order, active) VALUES (?, ?, 1)`,
+      `INSERT INTO app_handover_material (name, sort_order, active, created_at) VALUES (?, ?, 1, NOW())`,
       [trimmed, asNumber(maxRow[0]?.n) + 10],
     );
     return { id: asNumber(inserted.insertId), name: trimmed };
@@ -495,7 +588,82 @@ async function readFieldMap(conn: mysql.Connection, handoverId: number): Promise
   return byCategory;
 }
 
-export async function saveHandover(date: string, body: unknown): Promise<{ materials: HandoverMaterial[] }> {
+type KeptMaterialLine = {
+  fieldId: number;
+  materialId: number;
+  name: string;
+  quantity: number;
+};
+
+function materialEntryKey(fields: FieldRow[], values: Record<string, string>): string {
+  return fields
+    .filter((field) => field.kind === "adam_code" || field.kind === "street" || field.kind === "choice")
+    .map((field) => `${field.kind}:${field.id}=${values[String(field.id)] ?? ""}`)
+    .join("\n");
+}
+
+/** Righe di giornate già salvate il cui materiale ha deleted_at: non si vedono, ma il salvataggio le riscrive. */
+async function snapshotDeletedMaterialLines(
+  conn: mysql.Connection,
+  handoverId: number,
+  fieldsByCategory: Map<number, FieldRow[]>,
+): Promise<Map<number, Array<{ key: string; lines: KeptMaterialLine[] }>>> {
+  const byCategory = new Map<number, Array<{ key: string; lines: KeptMaterialLine[] }>>();
+  const [entryRows] = await conn.query<RowDataPacket[]>(
+    `SELECT id, category_id FROM app_handover_entry WHERE handover_id = ? ORDER BY sort_order, id`,
+    [handoverId],
+  );
+  if (entryRows.length === 0) return byCategory;
+  const entryMeta = new Map<number, { categoryId: number; values: Record<string, string>; lines: KeptMaterialLine[] }>();
+  const ids: number[] = [];
+  for (const row of entryRows) {
+    const id = asNumber(row.id);
+    ids.push(id);
+    entryMeta.set(id, { categoryId: asNumber(row.category_id), values: {}, lines: [] });
+  }
+  const marks = ids.map(() => "?").join(",");
+  const [valueRows] = await conn.query<RowDataPacket[]>(
+    `SELECT entry_id, field_id, value FROM app_handover_value WHERE entry_id IN (${marks})`,
+    ids,
+  );
+  for (const row of valueRows) {
+    const entry = entryMeta.get(asNumber(row.entry_id));
+    if (!entry || row.value == null) continue;
+    entry.values[String(asNumber(row.field_id))] = String(row.value);
+  }
+  const [lineRows] = await conn.query<RowDataPacket[]>(
+    `SELECT em.entry_id, em.field_id, em.material_id, em.name, em.quantity
+     FROM app_handover_entry_material em
+     JOIN app_handover_material m ON m.id = em.material_id AND m.deleted_at IS NOT NULL
+     WHERE em.entry_id IN (${marks})`,
+    ids,
+  );
+  for (const row of lineRows) {
+    const entry = entryMeta.get(asNumber(row.entry_id));
+    if (!entry || row.material_id == null) continue;
+    const quantity = asNumber(row.quantity);
+    if (quantity < 1) continue;
+    entry.lines.push({
+      fieldId: asNumber(row.field_id),
+      materialId: asNumber(row.material_id),
+      name: String(row.name ?? ""),
+      quantity,
+    });
+  }
+  for (const row of entryRows) {
+    const entry = entryMeta.get(asNumber(row.id));
+    if (!entry || entry.lines.length === 0) continue;
+    const list = byCategory.get(entry.categoryId) ?? [];
+    list.push({ key: materialEntryKey(fieldsByCategory.get(entry.categoryId) ?? [], entry.values), lines: entry.lines });
+    byCategory.set(entry.categoryId, list);
+  }
+  return byCategory;
+}
+
+export async function saveHandover(
+  date: string,
+  body: unknown,
+): Promise<{ materials: HandoverMaterial[]; lockedTaskIds: number[]; releasedTaskIds: number[] }> {
   if (!isWorkDate(date)) throw new HandoverError(400, "Data non valida");
   const payload = assertRecord(body, "Documento");
   const categories = payload.categories;
@@ -503,9 +671,10 @@ export async function saveHandover(date: string, body: unknown): Promise<{ mater
     throw new HandoverError(400, "Nessuna sezione da salvare");
   }
 
-  return withTx(async (conn) => {
+  const saved = await withTx(async (conn) => {
     const handoverId = await ensureHandover(conn, date);
     const fieldsByCategory = await readFieldMap(conn, handoverId);
+    const keptDeletedLines = await snapshotDeletedMaterialLines(conn, handoverId, fieldsByCategory);
     await conn.query(`DELETE FROM app_handover_entry WHERE handover_id = ?`, [handoverId]);
 
     for (const rawCategory of categories) {
@@ -549,14 +718,28 @@ export async function saveHandover(date: string, body: unknown): Promise<{ mater
           ]);
         }
 
-        if (!Array.isArray(rawEntry.materials)) continue;
-        if (rawEntry.materials.length > MAX_MATERIALS) throw new HandoverError(400, "Troppi materiali");
+        const rawMaterials = Array.isArray(rawEntry.materials) ? rawEntry.materials : [];
+        if (rawMaterials.length > MAX_MATERIALS) throw new HandoverError(400, "Troppi materiali");
         const seen = new Set<string>();
-        for (const rawLine of rawEntry.materials) {
+        for (const rawLine of rawMaterials) {
           const line = assertRecord(rawLine, "Materiale");
           const field = fieldById.get(parseId(line.fieldId, "Materiale"));
           if (!field || field.kind !== "materials" || !fieldIsVisible(field, values, optionOwner)) continue;
           const quantity = parseQuantity(line.quantity);
+          const rawPackageId = line.packageId;
+          const packageId = rawPackageId == null || rawPackageId === "" ? null : parseId(rawPackageId, "Pacchetto");
+          if (packageId != null) {
+            const pack = await resolvePackage(conn, packageId);
+            const dedupe = `${field.id}:p:${pack.id}`;
+            if (seen.has(dedupe)) continue;
+            seen.add(dedupe);
+            await conn.query(
+              `INSERT INTO app_handover_entry_material (entry_id, field_id, material_id, package_id, name, quantity, material_key)
+               VALUES (?, ?, NULL, ?, ?, ?, 'x')`,
+              [entryId, field.id, pack.id, pack.name, quantity],
+            );
+            continue;
+          }
           const material = await resolveMaterial(
             conn,
             line.materialId == null || line.materialId === "" ? null : parseId(line.materialId, "Materiale"),
@@ -571,12 +754,34 @@ export async function saveHandover(date: string, body: unknown): Promise<{ mater
             [entryId, field.id, material.id, material.name, quantity],
           );
         }
+
+        const keptQueue = keptDeletedLines.get(categoryId);
+        if (keptQueue) {
+          const matchIndex = keptQueue.findIndex((item) => item.key === materialEntryKey(fields, values));
+          if (matchIndex >= 0) {
+            const [match] = keptQueue.splice(matchIndex, 1);
+            for (const line of match.lines) {
+              const field = fieldById.get(line.fieldId);
+              if (!field || field.kind !== "materials" || !fieldIsVisible(field, values, optionOwner)) continue;
+              const dedupe = `${field.id}:m:${line.materialId}`;
+              if (seen.has(dedupe)) continue;
+              seen.add(dedupe);
+              await conn.query(
+                `INSERT INTO app_handover_entry_material (entry_id, field_id, material_id, name, quantity, material_key)
+                 VALUES (?, ?, ?, ?, ?, 'x')`,
+                [entryId, field.id, line.materialId, line.name, line.quantity],
+              );
+            }
+          }
+        }
       }
     }
 
     await conn.query(`UPDATE app_handover SET updated_at = NOW() WHERE id = ?`, [handoverId]);
     return { materials: await listMaterials(conn) };
   });
+  const locks = await syncCancelledContainerLocks(date);
+  return { ...saved, ...locks };
 }
 
 async function uniqueDayName(conn: mysql.Connection, handoverId: number, wanted: string): Promise<string> {
@@ -670,6 +875,144 @@ export async function deleteDayCategory(date: string, categoryId: number): Promi
       [categoryId, handoverId],
     );
     if (result.affectedRows === 0) throw new HandoverError(404, "Categoria non trovata");
+  });
+}
+
+/** Non cancella la riga: segna deleted_at così non compare più in elenco. */
+export async function retireHandoverMaterial(materialId: number): Promise<void> {
+  if (!Number.isInteger(materialId) || materialId <= 0) throw new HandoverError(400, "Materiale non valido");
+  await withTx(async (conn) => {
+    const [rows] = await conn.query<RowDataPacket[]>(
+      `SELECT id, deleted_at FROM app_handover_material WHERE id = ?`,
+      [materialId],
+    );
+    if (!rows[0]) throw new HandoverError(404, "Materiale non trovato");
+    if (rows[0].deleted_at != null) return;
+    await conn.query(`UPDATE app_handover_material SET deleted_at = NOW() WHERE id = ?`, [materialId]);
+  });
+}
+
+function readPackageDraft(name: unknown, rawItems: unknown): { label: string; items: { materialId: number; quantity: number }[] } {
+  const label = typeof name === "string" ? name.trim() : "";
+  if (!label) throw new HandoverError(400, "Scrivi il nome del pacchetto");
+  if (label.length > 255) throw new HandoverError(400, "Nome troppo lungo");
+  if (!Array.isArray(rawItems) || rawItems.length === 0) throw new HandoverError(400, "Scegli almeno un materiale");
+  if (rawItems.length > MAX_MATERIALS) throw new HandoverError(400, "Troppi materiali");
+  const items: { materialId: number; quantity: number }[] = [];
+  const seen = new Set<number>();
+  for (const raw of rawItems) {
+    const line = assertRecord(raw, "Materiale");
+    const materialId = parseId(line.materialId, "Materiale");
+    if (seen.has(materialId)) continue;
+    seen.add(materialId);
+    items.push({ materialId, quantity: parseQuantity(line.quantity) });
+  }
+  if (items.length === 0) throw new HandoverError(400, "Scegli almeno un materiale");
+  return { label, items };
+}
+
+async function materialNames(conn: mysql.Connection, items: { materialId: number }[]): Promise<Map<number, string>> {
+  const [materials] = await conn.query<RowDataPacket[]>(
+    `SELECT id, name FROM app_handover_material WHERE deleted_at IS NULL AND id IN (${items.map(() => "?").join(",")})`,
+    items.map((item) => item.materialId),
+  );
+  if (materials.length !== items.length) throw new HandoverError(400, "Materiale non trovato");
+  return new Map(materials.map((row) => [asNumber(row.id), String(row.name ?? "")]));
+}
+
+async function replacePackageItems(
+  conn: mysql.Connection,
+  packageId: number,
+  items: { materialId: number; quantity: number }[],
+): Promise<void> {
+  await conn.query(`DELETE FROM app_handover_material_package_item WHERE package_id = ?`, [packageId]);
+  for (const item of items) {
+    await conn.query(
+      `INSERT INTO app_handover_material_package_item (package_id, material_id, quantity) VALUES (?, ?, ?)`,
+      [packageId, item.materialId, item.quantity],
+    );
+  }
+}
+
+export async function createHandoverPackage(name: unknown, rawItems: unknown): Promise<HandoverPackage> {
+  const { label, items } = readPackageDraft(name, rawItems);
+
+  return withTx(async (conn) => {
+    const names = await materialNames(conn, items);
+
+    const [existing] = await conn.query<RowDataPacket[]>(
+      `SELECT id, deleted_at FROM app_handover_material_package WHERE name = ? LIMIT 1`,
+      [label],
+    );
+    let packageId: number;
+    if (existing[0]) {
+      if (existing[0].deleted_at == null) throw new HandoverError(409, "Esiste già un pacchetto con questo nome");
+      packageId = asNumber(existing[0].id);
+      await conn.query(`UPDATE app_handover_material_package SET active = 1, deleted_at = NULL, name = ? WHERE id = ?`, [label, packageId]);
+    } else {
+      const [maxRow] = await conn.query<RowDataPacket[]>(
+        `SELECT COALESCE(MAX(sort_order), 0) AS n FROM app_handover_material_package`,
+      );
+      const [inserted] = await conn.query<ResultSetHeader>(
+        `INSERT INTO app_handover_material_package (name, sort_order, active, created_at) VALUES (?, ?, 1, NOW())`,
+        [label, asNumber(maxRow[0]?.n) + 10],
+      );
+      packageId = asNumber(inserted.insertId);
+    }
+
+    await replacePackageItems(conn, packageId, items);
+
+    return {
+      id: packageId,
+      name: label,
+      items: items.map((item) => ({
+        materialId: item.materialId,
+        name: names.get(item.materialId) ?? "",
+        quantity: item.quantity,
+      })),
+    };
+  });
+}
+
+export async function updateHandoverPackage(packageId: number, name: unknown, rawItems: unknown): Promise<HandoverPackage> {
+  if (!Number.isInteger(packageId) || packageId <= 0) throw new HandoverError(400, "Pacchetto non valido");
+  const { label, items } = readPackageDraft(name, rawItems);
+  return withTx(async (conn) => {
+    const [rows] = await conn.query<RowDataPacket[]>(
+      `SELECT id, deleted_at FROM app_handover_material_package WHERE id = ?`,
+      [packageId],
+    );
+    if (!rows[0] || rows[0].deleted_at != null) throw new HandoverError(404, "Pacchetto non trovato");
+    const names = await materialNames(conn, items);
+    try {
+      await conn.query(`UPDATE app_handover_material_package SET name = ? WHERE id = ?`, [label, packageId]);
+    } catch (error) {
+      if ((error as { code?: string }).code === "ER_DUP_ENTRY") throw new HandoverError(409, "Esiste già un pacchetto con questo nome");
+      throw error;
+    }
+    await replacePackageItems(conn, packageId, items);
+    return {
+      id: packageId,
+      name: label,
+      items: items.map((item) => ({
+        materialId: item.materialId,
+        name: names.get(item.materialId) ?? "",
+        quantity: item.quantity,
+      })),
+    };
+  });
+}
+
+export async function retireHandoverPackage(packageId: number): Promise<void> {
+  if (!Number.isInteger(packageId) || packageId <= 0) throw new HandoverError(400, "Pacchetto non valido");
+  await withTx(async (conn) => {
+    const [rows] = await conn.query<RowDataPacket[]>(
+      `SELECT id, deleted_at FROM app_handover_material_package WHERE id = ?`,
+      [packageId],
+    );
+    if (!rows[0]) throw new HandoverError(404, "Pacchetto non trovato");
+    if (rows[0].deleted_at != null) return;
+    await conn.query(`UPDATE app_handover_material_package SET deleted_at = NOW() WHERE id = ?`, [packageId]);
   });
 }
 

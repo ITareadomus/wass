@@ -612,6 +612,62 @@ function triadeLevelLabel(levels: CleanerTriadeLevel[], weight: number): string 
   return match?.name || `livello ${weight}`;
 }
 
+function CustomerNotePreview({
+  text,
+  className,
+  onEdit,
+}: {
+  text: string;
+  className?: string;
+  onEdit?: () => void;
+}) {
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const [expanded, setExpanded] = useState(false);
+  const [canToggle, setCanToggle] = useState(false);
+
+  useLayoutEffect(() => {
+    setExpanded(false);
+  }, [text]);
+
+  useLayoutEffect(() => {
+    const el = bodyRef.current;
+    if (!el || expanded) return;
+    setCanToggle(el.scrollHeight > el.clientHeight + 1);
+  }, [text, expanded]);
+
+  return (
+    <div>
+      <div
+        ref={bodyRef}
+        className={cn(className, text && !expanded && "max-h-20 overflow-hidden")}
+        tabIndex={onEdit ? 0 : -1}
+        onFocus={(event) => {
+          if (!onEdit) event.currentTarget.blur();
+        }}
+        onClick={(event) => {
+          event.stopPropagation();
+          onEdit?.();
+        }}
+      >
+        {text || "—"}
+      </div>
+      {text && (canToggle || expanded) ? (
+        <button
+          type="button"
+          data-viewer-allow=""
+          className="mt-0.5 text-xs font-medium text-custom-blue"
+          onClick={(event) => {
+            event.stopPropagation();
+            setExpanded((current) => !current);
+          }}
+        >
+          {expanded ? "Mostra meno" : "Mostra tutto"}
+        </button>
+      ) : null}
+    </div>
+  );
+}
+
 function triadeMismatchMessage(
   levels: CleanerTriadeLevel[],
   taskWeight: number,
@@ -1355,6 +1411,13 @@ const valueFieldClass = (editable: boolean, manual: boolean) =>
       });
       const body = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(typeof body?.error === "string" ? body.error : "Impossibile aggiungere il task");
+      window.dispatchEvent(new CustomEvent("wass-cancelled-task-locks", {
+        detail: {
+          date: effectiveWorkDate,
+          lockedTaskIds: Array.isArray(body?.lockedTaskIds) ? body.lockedTaskIds : [],
+          releasedTaskIds: Array.isArray(body?.releasedTaskIds) ? body.releasedTaskIds : [],
+        },
+      }));
       await noteQueryClient.invalidateQueries({ queryKey: ["/api/handover", "peek", effectiveWorkDate] });
       setNoteMenu(null);
       toast({ title: "Note operative", description: `${noteCode} aggiunto` });
@@ -3870,7 +3933,8 @@ const valueFieldClass = (editable: boolean, manual: boolean) =>
             Note del cliente
             {canEditCustomerNote && <Pencil className="w-3 h-3 text-muted-foreground/60" />}
           </p>
-          <div
+          <CustomerNotePreview
+            text={customerNoteDisplayText}
             className={cn(
               "min-h-9 w-full rounded-md border-transparent px-0 py-1 text-sm text-foreground shadow-none whitespace-pre-wrap break-words",
               canEditCustomerNote
@@ -3878,17 +3942,8 @@ const valueFieldClass = (editable: boolean, manual: boolean) =>
                 : "select-none",
               hasManualCustomerNote(displayTask) && manualValueClass
             )}
-            tabIndex={canEditCustomerNote ? 0 : -1}
-            onFocus={(e) => {
-              if (!canEditCustomerNote) e.currentTarget.blur();
-            }}
-            onClick={(e) => {
-              e.stopPropagation();
-              if (canEditCustomerNote) handleOpenCustomerNoteDialog();
-            }}
-          >
-            {customerNoteDisplayText || "—"}
-          </div>
+            onEdit={canEditCustomerNote ? handleOpenCustomerNoteDialog : undefined}
+          />
               </>
             );
           })()}

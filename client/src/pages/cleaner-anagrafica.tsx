@@ -135,10 +135,6 @@ function remainingText(promotion: TemporaryTriade): string {
   return `Mancano ${left} giorni`;
 }
 
-function trialGreen(level: CleanerTriadeLevel): CleanerTriadeLevel {
-  return { ...level, color: "#15803D", color_bg: "#DCFCE7" };
-}
-
 function trialEligible(row: CleanerAnagraficaRow): boolean {
   const name = (row.triade?.name || "").trim().toLowerCase();
   return name === "essential" || name === "plus";
@@ -239,7 +235,7 @@ function TrialLevelBody({
         <div className="space-y-3">
           <div className="space-y-1.5">
             <p className="text-sm font-semibold">Livello di prova</p>
-            <CleanerTriadMark triade={trialGreen(clockLevel)} size="md" className="gap-1.5 [&_svg]:h-8 [&_svg]:w-7" />
+            <CleanerTriadMark triade={clockLevel} size="md" className="gap-1.5 [&_svg]:h-8 [&_svg]:w-7" />
           </div>
           <p className="text-sm">{remainingText(active)}</p>
           <p className="text-sm text-muted-foreground">a {formatShortDate(active.until)}</p>
@@ -251,7 +247,7 @@ function TrialLevelBody({
         <div className="space-y-3">
           <div className="space-y-1.5">
             <p className="text-sm font-semibold">Livello di prova</p>
-            <CleanerTriadMark triade={trialGreen(nextLevel)} size="md" className="gap-1.5 [&_svg]:h-8 [&_svg]:w-7" />
+            <CleanerTriadMark triade={nextLevel} size="md" className="gap-1.5 [&_svg]:h-8 [&_svg]:w-7" />
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <div className="flex items-center gap-1 rounded-lg border-2 border-custom-blue bg-background px-2 py-1">

@@ -20,6 +20,7 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { Calendar } from "@/components/ui/calendar";
 import {
   Dialog,
@@ -37,9 +38,14 @@ import { cn } from "@/lib/utils";
 
 type CatalogMaterial = { id: number; name: string };
 
+type PackageItem = { materialId: number; name: string; quantity: number };
+
+type MaterialPackage = { id: number; name: string; items: PackageItem[] };
+
 type MaterialLine = {
   fieldId: number;
   materialId: number | null;
+  packageId: number | null;
   name: string;
   quantity: number;
 };
@@ -74,6 +80,7 @@ type HandoverDoc = {
   title: string;
   maxExtraCategories: number;
   materials: CatalogMaterial[];
+  packages: MaterialPackage[];
   categories: HandoverCategory[];
 };
 
@@ -82,8 +89,32 @@ function uid(): string {
 }
 
 function sameMaterial(line: MaterialLine, materialId: number | null, name: string): boolean {
+  if (line.packageId != null) return false;
   if (materialId != null && line.materialId === materialId) return true;
   return line.materialId == null && line.name.trim().toLocaleLowerCase("it") === name.trim().toLocaleLowerCase("it");
+}
+
+function packageItemLabel(item: PackageItem): string {
+  return item.quantity > 1 ? `${item.name} × ${item.quantity}` : item.name;
+}
+
+function PackageContents({ items, children }: { items: PackageItem[]; children: ReactNode }) {
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>{children}</TooltipTrigger>
+      <TooltipContent side="bottom" className="z-[60] max-w-xs px-3 py-2 text-left">
+        {items.length === 0 ? (
+          <p>Nessun materiale</p>
+        ) : (
+          <ul className="space-y-0.5">
+            {items.map((item) => (
+              <li key={item.materialId}>{packageItemLabel(item)}</li>
+            ))}
+          </ul>
+        )}
+      </TooltipContent>
+    </Tooltip>
+  );
 }
 
 function isFieldVisible(field: HandoverField, entry: HandoverEntry, fields: HandoverField[]): boolean {
@@ -97,20 +128,30 @@ function MaterialTag({
   label,
   value,
   onChange,
+  onRemove,
 }: {
   label: string;
   value: number;
   onChange: (next: number) => void;
+  onRemove?: () => void;
 }) {
   if (value <= 0) {
     return (
-      <button
-        type="button"
-        onClick={() => onChange(1)}
-        className="inline-flex h-8 items-center rounded-full border border-border bg-background px-3 text-sm text-muted-foreground hover:border-custom-blue hover:text-foreground"
-      >
-        {label}
-      </button>
+      <span className="inline-flex h-8 items-center rounded-full border border-border bg-background text-sm text-muted-foreground">
+        <button type="button" className="h-8 px-3 hover:text-foreground" onClick={() => onChange(1)}>
+          {label}
+        </button>
+        {onRemove ? (
+          <button
+            type="button"
+            className="h-8 w-7 text-base leading-none hover:text-foreground"
+            aria-label={`Togli ${label} dall'elenco`}
+            onClick={onRemove}
+          >
+            ×
+          </button>
+        ) : null}
+      </span>
     );
   }
   return (
@@ -130,23 +171,43 @@ function MaterialTag({
 function MaterialPicker({
   fieldId,
   catalog,
+  packages,
   selected,
   onChange,
+  onRemoveCatalog,
+  onCreatePackage,
+  onUpdatePackage,
+  onRemovePackage,
 }: {
   fieldId: number;
   catalog: CatalogMaterial[];
+  packages: MaterialPackage[];
   selected: MaterialLine[];
   onChange: (next: MaterialLine[]) => void;
+  onRemoveCatalog?: (materialId: number) => void;
+  onCreatePackage?: (name: string, items: { materialId: number; quantity: number }[]) => Promise<void>;
+  onUpdatePackage?: (packageId: number, name: string, items: { materialId: number; quantity: number }[]) => Promise<void>;
+  onRemovePackage?: (packageId: number) => void;
 }) {
   const [open, setOpen] = useState(false);
   const [draftName, setDraftName] = useState("");
+  const [editingId, setEditingId] = useState<number | null>(null);
+  const [composing, setComposing] = useState(false);
+  const [packageName, setPackageName] = useState("");
+  const [packageQty, setPackageQty] = useState<Record<number, number>>({});
+  const [savingPackage, setSavingPackage] = useState(false);
   const lines = selected.filter((line) => line.fieldId === fieldId);
   const chosen = lines
     .filter((line) => line.quantity > 0)
-    .map((line) => ({
-      key: line.materialId != null ? `m-${line.materialId}` : `n-${line.name}`,
-      label: line.quantity > 1 ? `${line.name} × ${line.quantity}` : line.name,
-    }));
+    .map((line) => {
+      const pack = line.packageId != null ? packages.find((item) => item.id === line.packageId) : undefined;
+      const name = pack?.name ?? line.name;
+      return {
+        key: line.packageId != null ? `p-${line.packageId}` : line.materialId != null ? `m-${line.materialId}` : `n-${line.name}`,
+        label: line.quantity > 1 ? `${name} × ${line.quantity}` : name,
+        items: pack?.items ?? null,
+      };
+    });
 
   const quantityFor = (materialId: number | null, name: string) =>
     lines.find((line) => sameMaterial(line, materialId, name))?.quantity ?? 0;
@@ -157,7 +218,7 @@ function MaterialPicker({
       onChange(others);
       return;
     }
-    onChange([...others, { fieldId, materialId, name, quantity }]);
+    onChange([...others, { fieldId, materialId, packageId: null, name, quantity }]);
   };
 
   const addCustom = () => {
@@ -171,20 +232,73 @@ function MaterialPicker({
   };
 
   const extras = lines.filter(
-    (line) => line.materialId == null || !catalog.some((item) => item.id === line.materialId),
+    (line) => line.packageId == null && (line.materialId == null || !catalog.some((item) => item.id === line.materialId)),
   );
+  const packageItems = catalog
+    .map((item) => ({ materialId: item.id, quantity: packageQty[item.id] ?? 0 }))
+    .filter((item) => item.quantity >= 1);
+
+  const resetPackageForm = () => {
+    setComposing(false);
+    setEditingId(null);
+    setPackageName("");
+    setPackageQty({});
+  };
+
+  const packageQuantity = (packageId: number) => lines.find((line) => line.packageId === packageId)?.quantity ?? 0;
+
+  const setPackageQuantity = (pack: MaterialPackage, quantity: number) => {
+    const others = selected.filter((line) => line.fieldId !== fieldId || line.packageId !== pack.id);
+    if (quantity <= 0) {
+      onChange(others);
+      return;
+    }
+    onChange([...others, { fieldId, materialId: null, packageId: pack.id, name: pack.name, quantity }]);
+  };
+
+  const startEdit = (pack: MaterialPackage) => {
+    const qty: Record<number, number> = {};
+    for (const item of pack.items) qty[item.materialId] = item.quantity;
+    setComposing(false);
+    setEditingId(pack.id);
+    setPackageName(pack.name);
+    setPackageQty(qty);
+  };
+
+  const submitPackage = async () => {
+    const name = packageName.trim();
+    if (!name || packageItems.length === 0) return;
+    setSavingPackage(true);
+    try {
+      if (editingId != null) {
+        if (!onUpdatePackage) return;
+        await onUpdatePackage(editingId, name, packageItems);
+      } else {
+        if (!onCreatePackage) return;
+        await onCreatePackage(name, packageItems);
+      }
+      resetPackageForm();
+    } finally {
+      setSavingPackage(false);
+    }
+  };
 
   return (
+    <TooltipProvider delayDuration={250}>
     <div className="flex flex-col gap-2">
       <div className="flex min-h-9 flex-wrap items-center gap-1.5 rounded-md border border-border/70 bg-background px-2 py-1.5">
-        {chosen.map((tag) => (
-          <span
-            key={tag.key}
-            className="inline-flex h-6 items-center rounded-full border border-custom-blue bg-background px-2.5 text-xs text-foreground"
-          >
-            {tag.label}
-          </span>
-        ))}
+        {chosen.map((tag) => {
+          const chip = (
+            <span className="inline-flex h-6 items-center rounded-full border border-custom-blue bg-background px-2.5 text-xs text-foreground">
+              {tag.label}
+            </span>
+          );
+          return tag.items ? (
+            <PackageContents key={tag.key} items={tag.items}>{chip}</PackageContents>
+          ) : (
+            <span key={tag.key}>{chip}</span>
+          );
+        })}
         <Button type="button" size="sm" variant="outline" className="ml-auto h-7 shrink-0" onClick={() => setOpen(true)}>
           Aggiungi
         </Button>
@@ -192,8 +306,103 @@ function MaterialPicker({
       <Dialog open={open} onOpenChange={setOpen}>
         <DialogContent data-viewer-allow="" className="max-w-lg">
           <DialogHeader>
-            <DialogTitle>Materiale</DialogTitle>
+            <DialogTitle>Dotazioni</DialogTitle>
           </DialogHeader>
+          <div className="flex flex-col gap-2">
+            <span className="text-xs font-medium text-muted-foreground">Pacchetti</span>
+            <div className="flex flex-wrap gap-2">
+              {packages.map((item) => {
+                const quantity = packageQuantity(item.id);
+                return (
+                <span
+                  key={item.id}
+                  className={cn(
+                    "inline-flex h-8 items-center rounded-md border bg-background text-sm",
+                    quantity > 0 ? "border-custom-blue text-foreground" : "border-border text-muted-foreground",
+                  )}
+                >
+                  <PackageContents items={item.items}>
+                    {quantity <= 0 ? (
+                      <button type="button" className="h-8 px-3 hover:text-foreground" onClick={() => setPackageQuantity(item, 1)}>
+                        {item.name}
+                      </button>
+                    ) : (
+                      <span className="inline-flex h-8 items-center pl-3 text-foreground">
+                        {item.name}
+                        <button type="button" className="h-8 w-7 text-base leading-none" aria-label="Diminuisci" onClick={() => setPackageQuantity(item, quantity - 1)}>
+                          −
+                        </button>
+                        <span className="min-w-4 text-center text-sm tabular-nums">{quantity}</span>
+                        <button type="button" className="h-8 w-7 text-base leading-none" aria-label="Aumenta" onClick={() => setPackageQuantity(item, quantity + 1)}>
+                          +
+                        </button>
+                      </span>
+                    )}
+                  </PackageContents>
+                  {onUpdatePackage ? (
+                    <button
+                      type="button"
+                      className="inline-flex h-8 w-7 items-center justify-center text-muted-foreground hover:text-foreground"
+                      aria-label={`Modifica ${item.name}`}
+                      onClick={() => startEdit(item)}
+                    >
+                      <Pencil className="h-3.5 w-3.5" />
+                    </button>
+                  ) : null}
+                  {onRemovePackage ? (
+                    <button
+                      type="button"
+                      className="h-8 w-7 text-base leading-none text-muted-foreground hover:text-foreground"
+                      aria-label={`Togli ${item.name} dall'elenco`}
+                      onClick={() => onRemovePackage(item.id)}
+                    >
+                      ×
+                    </button>
+                  ) : null}
+                </span>
+                );
+              })}
+              {onCreatePackage ? (
+                <button
+                  type="button"
+                  className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-border bg-background text-foreground hover:bg-muted"
+                  aria-label="Nuovo pacchetto"
+                  onClick={() => {
+                    resetPackageForm();
+                    setComposing(true);
+                  }}
+                >
+                  <Plus className="h-4 w-4" />
+                </button>
+              ) : null}
+            </div>
+            {composing || editingId != null ? (
+              <div className="flex flex-col gap-2 rounded-md border border-border/70 p-3">
+                <label className="flex flex-col gap-1">
+                  <span className="text-xs font-medium text-muted-foreground">Nome pacchetto</span>
+                  <Input value={packageName} className={fieldClass} onChange={(event) => setPackageName(event.target.value)} />
+                </label>
+                <div className="flex flex-wrap gap-2">
+                  {catalog.map((item) => (
+                    <MaterialTag
+                      key={item.id}
+                      label={item.name}
+                      value={packageQty[item.id] ?? 0}
+                      onChange={(quantity) => setPackageQty((current) => ({ ...current, [item.id]: quantity }))}
+                    />
+                  ))}
+                </div>
+                <div className="flex justify-end gap-2">
+                  <Button type="button" variant="outline" onClick={resetPackageForm}>
+                    Annulla
+                  </Button>
+                  <Button type="button" disabled={savingPackage || !packageName.trim() || packageItems.length === 0} onClick={() => void submitPackage()}>
+                    {editingId != null ? "Salva" : "Crea"}
+                  </Button>
+                </div>
+              </div>
+            ) : null}
+          </div>
           <div className="flex flex-wrap gap-2">
             {catalog.map((item) => (
               <MaterialTag
@@ -201,6 +410,7 @@ function MaterialPicker({
                 label={item.name}
                 value={quantityFor(item.id, item.name)}
                 onChange={(quantity) => setQuantity(item.id, item.name, quantity)}
+                onRemove={onRemoveCatalog ? () => onRemoveCatalog(item.id) : undefined}
               />
             ))}
             {extras.map((line) => (
@@ -239,6 +449,7 @@ function MaterialPicker({
         </DialogContent>
       </Dialog>
     </div>
+    </TooltipProvider>
   );
 }
 
@@ -578,7 +789,7 @@ export function PassaggioConsegneButton({ workDate }: { workDate: Date }) {
   );
 }
 
-function readEntry(category: HandoverCategory, entry: HandoverEntry) {
+function readEntry(category: HandoverCategory, entry: HandoverEntry, packages: MaterialPackage[] = []) {
   const visible = category.fields.filter((field) => isFieldVisible(field, entry, category.fields));
   const textOf = (field: HandoverField) => (entry.values[String(field.id)] ?? "").trim();
   const choiceField = visible.find((field) => field.kind === "choice");
@@ -596,7 +807,15 @@ function readEntry(category: HandoverCategory, entry: HandoverEntry) {
     .flatMap((field) =>
       entry.materials
         .filter((line) => line.fieldId === field.id && line.quantity > 0 && line.name.trim())
-        .map((line) => (line.quantity > 1 ? `${line.name} × ${line.quantity}` : line.name)),
+        .map((line) => {
+          const pack = line.packageId != null ? packages.find((item) => item.id === line.packageId) : undefined;
+          const name = pack?.name ?? line.name;
+          return {
+            key: line.packageId != null ? `p-${line.packageId}` : line.materialId != null ? `m-${line.materialId}` : `n-${line.name}`,
+            label: line.quantity > 1 ? `${name} × ${line.quantity}` : name,
+            items: line.packageId != null ? (pack?.items ?? []) : null,
+          };
+        }),
     );
   return {
     choice,
@@ -661,7 +880,7 @@ function ReadSheet({ doc }: { doc: HandoverDoc }) {
       entries: groupFlow(
         category.name,
         category.entries
-          .map((entry) => ({ entry, bits: readEntry(category, entry) }))
+          .map((entry) => ({ entry, bits: readEntry(category, entry, doc.packages) }))
           .filter((item) => entryHasContent(item.bits)),
       ),
     })),
@@ -765,14 +984,38 @@ function ReadSheet({ doc }: { doc: HandoverDoc }) {
                 ))}
                 {bits.materials.length > 0 ? (
                   <div className="mt-2.5 flex flex-wrap gap-1.5">
-                    {bits.materials.map((name) => (
-                      <span
-                        key={name}
-                        className="inline-flex items-center rounded border border-yellow-600 bg-yellow-100 px-2 py-0.5 text-xs font-medium text-yellow-800 dark:border-yellow-400 dark:bg-yellow-950 dark:text-yellow-200"
-                      >
-                        {name}
-                      </span>
-                    ))}
+                    {bits.materials.map((item) =>
+                      item.items ? (
+                        <Popover key={item.key}>
+                          <PopoverTrigger asChild>
+                            <button
+                              type="button"
+                              className="inline-flex items-center rounded border border-yellow-600 bg-yellow-100 px-2 py-0.5 text-xs font-medium text-yellow-800 hover:bg-yellow-200 dark:border-yellow-400 dark:bg-yellow-950 dark:text-yellow-200 dark:hover:bg-yellow-900"
+                            >
+                              {item.label}
+                            </button>
+                          </PopoverTrigger>
+                          <PopoverContent align="start" className="z-[80] w-auto max-w-xs p-3 text-left text-sm">
+                            {item.items.length === 0 ? (
+                              <p className="text-muted-foreground">Nessun materiale</p>
+                            ) : (
+                              <ul className="space-y-1">
+                                {item.items.map((line) => (
+                                  <li key={line.materialId}>{packageItemLabel(line)}</li>
+                                ))}
+                              </ul>
+                            )}
+                          </PopoverContent>
+                        </Popover>
+                      ) : (
+                        <span
+                          key={item.key}
+                          className="inline-flex items-center rounded border border-yellow-600 bg-yellow-100 px-2 py-0.5 text-xs font-medium text-yellow-800 dark:border-yellow-400 dark:bg-yellow-950 dark:text-yellow-200"
+                        >
+                          {item.label}
+                        </span>
+                      ),
+                    )}
                   </div>
                 ) : null}
                 {bits.notes.map((note) => (
@@ -795,13 +1038,14 @@ function decorate(raw: HandoverDoc): HandoverDoc {
   return {
     ...raw,
     materials: raw.materials ?? [],
+    packages: raw.packages ?? [],
     categories: (raw.categories ?? []).map((category) => ({
       ...category,
       fields: category.fields ?? [],
       entries: (category.entries ?? []).map((entry) => ({
         key: entry.key || uid(),
         values: entry.values ?? {},
-        materials: entry.materials ?? [],
+        materials: (entry.materials ?? []).map((line) => ({ ...line, packageId: line.packageId ?? null })),
       })),
     })),
   };
@@ -817,9 +1061,9 @@ function mergeCatalog(doc: HandoverDoc, materials: CatalogMaterial[]): HandoverD
       entries: category.entries.map((entry) => ({
         ...entry,
         materials: entry.materials.map((line) => {
-          if (line.materialId != null) return line;
+          if (line.packageId != null || line.materialId != null) return line;
           const found = byName.get(line.name.trim().toLocaleLowerCase("it"));
-          return found ? { ...line, materialId: found.id, name: found.name } : line;
+          return found ? { ...line, materialId: found.id, packageId: null, name: found.name } : { ...line, packageId: null };
         }),
       })),
     })),
@@ -863,12 +1107,22 @@ function EntryFields({
   category,
   entry,
   catalog,
+  packages,
   onEntry,
+  onRemoveCatalog,
+  onCreatePackage,
+  onUpdatePackage,
+  onRemovePackage,
 }: {
   category: HandoverCategory;
   entry: HandoverEntry;
   catalog: CatalogMaterial[];
+  packages: MaterialPackage[];
   onEntry: (next: HandoverEntry) => void;
+  onRemoveCatalog?: (materialId: number) => void;
+  onCreatePackage?: (name: string, items: { materialId: number; quantity: number }[]) => Promise<void>;
+  onUpdatePackage?: (packageId: number, name: string, items: { materialId: number; quantity: number }[]) => Promise<void>;
+  onRemovePackage?: (packageId: number) => void;
 }) {
   const setValue = (fieldId: number, value: string) => {
     onEntry({ ...entry, values: { ...entry.values, [String(fieldId)]: value } });
@@ -983,8 +1237,13 @@ function EntryFields({
               <MaterialPicker
                 fieldId={field.id}
                 catalog={catalog}
+                packages={packages}
                 selected={entry.materials}
                 onChange={(materials) => onEntry({ ...entry, materials })}
+                onRemoveCatalog={onRemoveCatalog}
+                onCreatePackage={onCreatePackage}
+                onUpdatePackage={onUpdatePackage}
+                onRemovePackage={onRemovePackage}
               />
             </Field>
           );
@@ -998,19 +1257,39 @@ function EntryFields({
 function CategoryEntries({
   category,
   catalog,
+  packages,
   onEntry,
   onRemove,
+  onRemoveCatalog,
+  onCreatePackage,
+  onUpdatePackage,
+  onRemovePackage,
 }: {
   category: HandoverCategory;
   catalog: CatalogMaterial[];
+  packages: MaterialPackage[];
   onEntry: (entryKey: string, next: HandoverEntry) => void;
   onRemove: (entryKey: string) => void;
+  onRemoveCatalog?: (materialId: number) => void;
+  onCreatePackage?: (name: string, items: { materialId: number; quantity: number }[]) => Promise<void>;
+  onUpdatePackage?: (packageId: number, name: string, items: { materialId: number; quantity: number }[]) => Promise<void>;
+  onRemovePackage?: (packageId: number) => void;
 }) {
   return (
     <>
       {category.entries.map((entry, index) => (
         <EntryFrame key={entry.key} index={index} onRemove={() => onRemove(entry.key)}>
-          <EntryFields category={category} entry={entry} catalog={catalog} onEntry={(next) => onEntry(entry.key, next)} />
+          <EntryFields
+            category={category}
+            entry={entry}
+            catalog={catalog}
+            packages={packages}
+            onEntry={(next) => onEntry(entry.key, next)}
+            onRemoveCatalog={onRemoveCatalog}
+            onCreatePackage={onCreatePackage}
+            onUpdatePackage={onUpdatePackage}
+            onRemovePackage={onRemovePackage}
+          />
         </EntryFrame>
       ))}
     </>
@@ -1081,8 +1360,19 @@ function PassaggioConsegneDialog({
     setStatus("saving");
     try {
       const response = await apiRequest("PUT", "/api/handover", toPayload(snapshot));
-      const body = (await response.json()) as { materials?: CatalogMaterial[] };
+      const body = (await response.json()) as {
+        materials?: CatalogMaterial[];
+        lockedTaskIds?: number[];
+        releasedTaskIds?: number[];
+      };
       const materials = Array.isArray(body.materials) ? body.materials : snapshot.materials;
+      window.dispatchEvent(new CustomEvent("wass-cancelled-task-locks", {
+        detail: {
+          date: snapshot.date,
+          lockedTaskIds: Array.isArray(body.lockedTaskIds) ? body.lockedTaskIds : [],
+          releasedTaskIds: Array.isArray(body.releasedTaskIds) ? body.releasedTaskIds : [],
+        },
+      }));
       const apply = (current: HandoverDoc | null) => (current && current.date === snapshot.date ? mergeCatalog(current, materials) : current);
       latest.current = apply(latest.current);
       setDoc((current) => apply(current));
@@ -1191,6 +1481,101 @@ function PassaggioConsegneDialog({
     );
   };
 
+  const removeCatalogMaterial = (materialId: number) => {
+    writeDoc(
+      (current) => ({
+        ...current,
+        materials: current.materials.filter((item) => item.id !== materialId),
+        packages: current.packages.map((item) => ({
+          ...item,
+          items: item.items.filter((line) => line.materialId !== materialId),
+        })),
+        categories: current.categories.map((category) => ({
+          ...category,
+          entries: category.entries.map((entry) => ({
+            ...entry,
+            materials: entry.materials.filter((line) => line.materialId !== materialId),
+          })),
+        })),
+      }),
+      true,
+    );
+    void enqueue(async () => {
+      try {
+        await apiRequest("DELETE", `/api/handover/materials/${materialId}`);
+      } catch (error) {
+        toast({
+          title: "Note Operative",
+          description: error instanceof Error ? error.message : "Impossibile togliere il materiale",
+          variant: "destructive",
+        });
+        setReloadToken((token) => token + 1);
+      }
+    });
+  };
+
+  const createPackage = (name: string, items: { materialId: number; quantity: number }[]): Promise<void> =>
+    enqueue(async () => {
+      try {
+        const response = await apiRequest("POST", "/api/handover/packages", { name, items });
+        const created = (await response.json()) as MaterialPackage;
+        writeDoc(
+          (current) => ({
+            ...current,
+            packages: current.packages.some((item) => item.id === created.id)
+              ? current.packages.map((item) => (item.id === created.id ? created : item))
+              : [...current.packages, created],
+          }),
+          false,
+        );
+      } catch (error) {
+        toast({
+          title: "Note Operative",
+          description: error instanceof Error ? error.message : "Impossibile creare il pacchetto",
+          variant: "destructive",
+        });
+        throw error;
+      }
+    });
+
+  const updatePackage = (packageId: number, name: string, items: { materialId: number; quantity: number }[]): Promise<void> =>
+    enqueue(async () => {
+      try {
+        const response = await apiRequest("PATCH", `/api/handover/packages/${packageId}`, { name, items });
+        const updated = (await response.json()) as MaterialPackage;
+        writeDoc(
+          (current) => ({
+            ...current,
+            packages: current.packages.map((item) => (item.id === updated.id ? updated : item)),
+          }),
+          false,
+        );
+      } catch (error) {
+        toast({
+          title: "Note Operative",
+          description: error instanceof Error ? error.message : "Impossibile modificare il pacchetto",
+          variant: "destructive",
+        });
+        throw error;
+      }
+    });
+
+  const removePackage = (packageId: number) => {
+    writeDoc((current) => ({ ...current, packages: current.packages.filter((item) => item.id !== packageId) }), false);
+    void enqueue(async () => {
+      try {
+        await apiRequest("DELETE", `/api/handover/packages/${packageId}`);
+      } catch (error) {
+        toast({
+          title: "Note Operative",
+          description: error instanceof Error ? error.message : "Impossibile togliere il pacchetto",
+          variant: "destructive",
+        });
+        setReloadToken((token) => token + 1);
+      }
+    });
+  };
+
   const removeEntry = (categoryId: number, entryKey: string) => {
     writeDoc(
       (current) => ({
@@ -1253,7 +1638,7 @@ function PassaggioConsegneDialog({
       const date = keyRef.current;
       try {
         const response = await apiRequest("POST", "/api/handover/categories", { date, name: "Nuova categoria" });
-        const category = decorate({ date, title: "", maxExtraCategories: 0, materials: [], categories: [((await response.json()) as HandoverCategory)] }).categories[0];
+        const category = decorate({ date, title: "", maxExtraCategories: 0, materials: [], packages: [], categories: [((await response.json()) as HandoverCategory)] }).categories[0];
         if (!category || latest.current?.date !== date) return;
         const next = { ...latest.current, categories: [...latest.current.categories, category] };
         latest.current = next;
@@ -1491,8 +1876,13 @@ function PassaggioConsegneDialog({
                           <CategoryEntries
                             category={category}
                             catalog={doc.materials}
+                            packages={doc.packages}
                             onEntry={(entryKey, next) => patchEntry(category.id, entryKey, () => next)}
                             onRemove={(entryKey) => removeEntry(category.id, entryKey)}
+                            onRemoveCatalog={removeCatalogMaterial}
+                            onCreatePackage={createPackage}
+                            onUpdatePackage={updatePackage}
+                            onRemovePackage={removePackage}
                           />
                         </Section>
                       );
@@ -1531,8 +1921,13 @@ function PassaggioConsegneDialog({
                                 <CategoryEntries
                                   category={category}
                                   catalog={doc.materials}
+                                  packages={doc.packages}
                                   onEntry={(entryKey, next) => patchEntry(category.id, entryKey, () => next)}
                                   onRemove={(entryKey) => removeEntry(category.id, entryKey)}
+                                  onRemoveCatalog={removeCatalogMaterial}
+                                  onCreatePackage={createPackage}
+                                  onUpdatePackage={updatePackage}
+                                  onRemovePackage={removePackage}
                                 />
                               )}
                               <div className="border-t px-3 py-2">
@@ -1554,8 +1949,12 @@ function PassaggioConsegneDialog({
                         <CategoryEntries
                           category={category}
                           catalog={doc.materials}
+                          packages={doc.packages}
                           onEntry={(entryKey, next) => patchEntry(category.id, entryKey, () => next)}
                           onRemove={(entryKey) => removeEntry(category.id, entryKey)}
+                          onCreatePackage={createPackage}
+                          onUpdatePackage={updatePackage}
+                          onRemovePackage={removePackage}
                         />
                       </Section>
                     ))}

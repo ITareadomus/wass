@@ -557,6 +557,31 @@ export default function GenerateAssignments() {
   const [highPriorityTasks, setHighPriorityTasks] = useState<Task[]>([]);
   const [lowPriorityTasks, setLowPriorityTasks] = useState<Task[]>([]);
 
+  useEffect(() => {
+    const onCancelledLocks = (event: Event) => {
+      const detail = (event as CustomEvent<{ date?: string; lockedTaskIds?: number[]; releasedTaskIds?: number[] }>).detail;
+      const year = selectedDate.getFullYear();
+      const month = String(selectedDate.getMonth() + 1).padStart(2, "0");
+      const day = String(selectedDate.getDate()).padStart(2, "0");
+      if (!detail || detail.date !== `${year}-${month}-${day}`) return;
+      const locked = new Set((detail.lockedTaskIds ?? []).map((id) => Number(id)));
+      const released = new Set((detail.releasedTaskIds ?? []).map((id) => Number(id)));
+      const apply = (tasks: Task[]) => tasks.map((task) => {
+        const id = Number((task as { task_id?: number }).task_id);
+        if (locked.has(id)) return { ...task, locked: true, locked_reason: "Task Annullati" };
+        if (released.has(id) && (task as { locked_reason?: string | null }).locked_reason === "Task Annullati") {
+          return { ...task, locked: false, locked_reason: null };
+        }
+        return task;
+      });
+      setEarlyOutTasks(apply);
+      setHighPriorityTasks(apply);
+      setLowPriorityTasks(apply);
+    };
+    window.addEventListener("wass-cancelled-task-locks", onCancelledLocks);
+    return () => window.removeEventListener("wass-cancelled-task-locks", onCancelledLocks);
+  }, [selectedDate]);
+
   // Task assegnati per ogni cleaner (non più usati, le task restano nelle liste originali)
   const [lopezTasks, setLopezTasks] = useState<Task[]>([]);
   const [garciaTasks, setGarciaTasks] = useState<Task[]>([]);

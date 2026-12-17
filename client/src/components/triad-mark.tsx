@@ -49,7 +49,7 @@ export function parseCleanerTriade(value: unknown): {
   const color = readHex(row.color);
   const name = String(row.name ?? "").trim();
   if (!Number.isInteger(weight) || weight < 1 || !color || !name) return null;
-  const colorBg = readHex(row.color_bg) ?? readHex(row.colorBg) ?? mixHex("#FFFFFF", color, 0.82);
+  const colorBg = readHex(row.color_bg) ?? readHex(row.colorBg) ?? color;
   return {
     name,
     weight,
@@ -60,10 +60,10 @@ export function parseCleanerTriade(value: unknown): {
 
 function diamondColors(level: { color: string; colorBg: string }) {
   return {
-    light: level.colorBg,
-    mid: mixHex(level.colorBg, level.color, 0.45),
+    light: mixHex(level.colorBg, level.color, 0.55),
+    mid: mixHex(level.colorBg, level.color, 0.82),
     dark: level.color,
-    stroke: level.color,
+    stroke: level.colorBg,
   };
 }
 
@@ -225,18 +225,8 @@ export function CleanerTriadMark({
   const extras = Math.max(0, Math.floor(extraGreen), raised ? 1 : 0);
   const dim =
     size === "sm" ? "h-[11px] w-[9px]" : size === "lg" ? "h-10 w-8" : "h-3.5 w-[11px]";
-  const colors = {
-    light: level.colorBg,
-    mid: mixHex(level.colorBg, level.color, 0.45),
-    dark: level.color,
-    stroke: level.color,
-  };
-  const clockColors = {
-    light: "#DCFCE7",
-    mid: mixHex("#DCFCE7", "#15803D", 0.45),
-    dark: "#15803D",
-    stroke: "#15803D",
-  };
+  const colors = diamondColors(level);
+  const clockColors = diamondColors(raised ?? level);
 
   return (
     <span
@@ -327,7 +317,15 @@ export function DayTriadMark({
   const currentWeight = overrideWeight ?? originalWeight;
   const added = base ? shownDiamondCount(currentWeight) - shownDiamondCount(originalWeight) : 0;
   if ((trial || cleanerTemporary) && base && added > 0) {
-    return <CleanerTriadMark triade={original} extraGreen={added} size={size} className={className} />;
+    return (
+      <CleanerTriadMark
+        triade={original}
+        clockLevel={levelForWeight(levels, currentWeight) ?? original}
+        extraGreen={added}
+        size={size}
+        className={className}
+      />
+    );
   }
   if (appearance === "real") {
     if (currentWeight <= 0) return null;
