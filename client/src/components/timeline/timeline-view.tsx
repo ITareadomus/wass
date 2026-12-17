@@ -19,7 +19,7 @@ import {
   parseHkPreassignedSchedules,
   type HkPreassignedSchedule,
 } from "@shared/hk-preassigned-schedules";
-import { Calendar as CalendarIcon, RotateCcw, Users, RefreshCw, UserPlus, UserMinus, Maximize2, Minimize2, Check, CheckCircle, Save, Pencil, ChevronLeft, ChevronRight, Loader2, Zap, Lock, Unlock, AlertCircle, BarChart3, Map as MapIcon, CheckSquare, SlidersHorizontal } from "lucide-react";
+import { Calendar as CalendarIcon, RotateCcw, Users, RefreshCw, UserPlus, UserMinus, Maximize2, Minimize2, Check, CheckCircle, Save, Pencil, ChevronLeft, ChevronRight, Loader2, Zap, Lock, Unlock, AlertCircle, BarChart3, Map as MapIcon, CheckSquare, SlidersHorizontal, Eye } from "lucide-react";
 import { TimelineActionHistoryButton } from "@/components/timeline/timeline-action-history-button";
 import { TimelineDayExportButton } from "@/components/timeline/timeline-day-export-button";
 import {
@@ -340,6 +340,14 @@ export default function TimelineView({
       /* ignore */
     }
     return true;
+  });
+  const [essentialTimeline, setEssentialTimeline] = useState(() => {
+    try {
+      const raw = localStorage.getItem("wass.hk.essentialTimeline");
+      return raw === "1" || raw === "true";
+    } catch {
+      return false;
+    }
   });
   const [timelineHourScale, setTimelineHourScale] = useState(readTimelineHourScale);
   const [isTimelineScaleOpen, setIsTimelineScaleOpen] = useState(false);
@@ -1013,21 +1021,33 @@ export default function TimelineView({
     });
   };
 
-  // Trova lo start time minimo tra tutti i cleaner e arrotonda la griglia all'ora intera.
-  const getGlobalStartTime = () => {
-    if (allCleanersToShow.length === 0) return formatTimelineSlot(DEFAULT_TIMELINE_START_MINUTES);
-
+  const convocationStartMinutes = React.useMemo(() => {
+    if (allCleanersToShow.length === 0) return DEFAULT_TIMELINE_START_MINUTES;
     const cleanerStartMinutes = allCleanersToShow
       .map(c => parseTimelineClockToMinutes(c.start_time) ?? DEFAULT_TIMELINE_START_MINUTES);
     const startMinutes = cleanerStartMinutes.length > 0
       ? Math.min(...cleanerStartMinutes)
       : DEFAULT_TIMELINE_START_MINUTES;
+    return roundDownToHour(startMinutes);
+  }, [allCleanersToShow]);
 
-    return formatTimelineSlot(roundDownToHour(startMinutes));
-  };
-
-  const globalStartTime = getGlobalStartTime();
-  const timelineStartMinutes = parseTimelineClockToMinutes(globalStartTime) ?? DEFAULT_TIMELINE_START_MINUTES;
+  const timelineStartMinutes = React.useMemo(() => {
+    if (!essentialTimeline) return convocationStartMinutes;
+    let earliest: number | null = null;
+    for (const task of timelineAssignedTasks) {
+      const taskId = String((task as any).task_id || (task as any).id || "");
+      const previewMinutes = firstAptTimeShiftPreview && taskId === String(firstAptTimeShiftPreview.taskId)
+        ? firstAptTimeShiftPreview.startMinutes
+        : null;
+      const minutes = previewMinutes ?? parseTimelineClockToMinutes(
+        (task as any).start_time || (task as any).fw_start_time || (task as any).startTime
+      );
+      if (minutes == null) continue;
+      if (earliest == null || minutes < earliest) earliest = minutes;
+    }
+    if (earliest == null) return convocationStartMinutes;
+    return roundDownToHour(earliest);
+  }, [essentialTimeline, convocationStartMinutes, timelineAssignedTasks, firstAptTimeShiftPreview]);
 
   const shortestTaskMinutes = React.useMemo(() => {
     const validDurations = timelineAssignedTasks
@@ -1511,6 +1531,14 @@ const buildBracePath = (x1: number, x2: number, yTop = 4, yBottom = 20) => {
       delete (window as any).showHkExecutionStatusColors;
     };
   }, [showExecutionStatusColors]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem("wass.hk.essentialTimeline", essentialTimeline ? "1" : "0");
+    } catch {
+      /* ignore */
+    }
+  }, [essentialTimeline]);
 
   useEffect(() => {
     loadCleanersDirectory(cleanerDirectoryIds);
@@ -2532,6 +2560,67 @@ const buildBracePath = (x1: number, x2: number, yTop = 4, yBottom = 20) => {
               >
                 <SlidersHorizontal className="h-4 w-4" />
               </Button>
+              <Popover>
+                <PopoverTrigger asChild>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="icon"
+                    data-viewer-allow=""
+                    className="h-8 w-8 shrink-0 border-2 border-custom-blue print:hidden"
+                    title="Vista timeline"
+                    aria-label="Vista timeline"
+                  >
+                    <Eye className="h-4 w-4" />
+                  </Button>
+                </PopoverTrigger>
+                <PopoverContent align="start" className="w-72 space-y-3 p-3" data-viewer-allow="">
+                  {!isOfficeScope && scopeValue !== "alg-test" ? (
+                    <div className="flex items-center justify-between gap-3">
+                      <Label
+                        htmlFor="execution-status-colors-switch"
+                        className="cursor-pointer text-sm font-medium leading-none text-custom-blue"
+                      >
+                        Colori stato
+                      </Label>
+                      <Switch
+                        id="execution-status-colors-switch"
+                        data-viewer-allow=""
+                        checked={showExecutionStatusColors}
+                        onCheckedChange={(checked) => setShowExecutionStatusColors(Boolean(checked))}
+                        className="h-6 w-11 border-2 border-custom-blue data-[state=unchecked]:bg-sky-200 data-[state=checked]:bg-[hsl(199,89%,48%)] dark:data-[state=unchecked]:bg-sky-900/50 dark:data-[state=checked]:bg-[hsl(217,91%,53%)]"
+                        title={
+                          showExecutionStatusColors
+                            ? "Mostra i task colorati in base a in corso / completato"
+                            : "Mostra i task con il colore normale"
+                        }
+                        data-testid="switch-execution-status-colors"
+                      />
+                    </div>
+                  ) : null}
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <Label
+                        htmlFor="essential-timeline-switch"
+                        className="cursor-pointer text-sm font-medium leading-none text-custom-blue"
+                      >
+                        Timeline essenziale
+                      </Label>
+                      <p className="mt-1 text-xs leading-4 text-muted-foreground">
+                        Parte dal primo appartamento, non dall&apos;orario di convocazione.
+                      </p>
+                    </div>
+                    <Switch
+                      id="essential-timeline-switch"
+                      data-viewer-allow=""
+                      checked={essentialTimeline}
+                      onCheckedChange={(checked) => setEssentialTimeline(Boolean(checked))}
+                      className="h-6 w-11 shrink-0 border-2 border-custom-blue data-[state=unchecked]:bg-sky-200 data-[state=checked]:bg-[hsl(199,89%,48%)] dark:data-[state=unchecked]:bg-sky-900/50 dark:data-[state=checked]:bg-[hsl(217,91%,53%)]"
+                      data-testid="switch-essential-timeline"
+                    />
+                  </div>
+                </PopoverContent>
+              </Popover>
               {!isOfficeScope && (
                 <Popover>
                   <PopoverTrigger asChild>
@@ -2557,29 +2646,6 @@ const buildBracePath = (x1: number, x2: number, yTop = 4, yBottom = 20) => {
               )}
             </div>
             <div className="flex items-center gap-3 print:hidden">
-              {!isOfficeScope && scopeValue !== "alg-test" && (
-                <div className="flex items-center gap-2">
-                  <Label
-                    htmlFor="execution-status-colors-switch"
-                    className="cursor-pointer whitespace-nowrap text-sm font-medium leading-none text-custom-blue"
-                  >
-                    Colori stato
-                  </Label>
-                  <Switch
-                    id="execution-status-colors-switch"
-                    data-viewer-allow=""
-                    checked={showExecutionStatusColors}
-                    onCheckedChange={(checked) => setShowExecutionStatusColors(Boolean(checked))}
-                    className="h-6 w-11 border-2 border-custom-blue data-[state=unchecked]:bg-sky-200 data-[state=checked]:bg-[hsl(199,89%,48%)] dark:data-[state=unchecked]:bg-sky-900/50 dark:data-[state=checked]:bg-[hsl(217,91%,53%)]"
-                    title={
-                      showExecutionStatusColors
-                        ? "Mostra i task colorati in base a in corso / completato"
-                        : "Mostra i task con il colore normale"
-                    }
-                    data-testid="switch-execution-status-colors"
-                  />
-                </div>
-              )}
               <Button
                 type="button"
                 variant={timelineMultiSelect?.isActive ? "default" : "outline"}
