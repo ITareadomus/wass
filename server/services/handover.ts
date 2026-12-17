@@ -88,6 +88,7 @@ type FieldRow = {
   required: boolean;
   visibleWhenOptionId: number | null;
   optionIds: Set<number>;
+  optionLabels: Map<number, string>;
 };
 
 export function isWorkDate(value: unknown): value is string {
@@ -484,11 +485,19 @@ function normalizeValue(field: FieldRow, raw: unknown): string | null {
   return value;
 }
 
-function fieldIsVisible(field: FieldRow, values: Record<string, string>, optionOwner: Map<number, number>): boolean {
+function choiceShowsBilling(label: string): boolean {
+  const value = label.trim().toLocaleLowerCase("it");
+  return value === "consegna" || value === "lavaggio on-site";
+}
+
+function fieldIsVisible(field: FieldRow, values: Record<string, string>, fields: FieldRow[]): boolean {
   if (field.visibleWhenOptionId == null) return true;
-  const ownerFieldId = optionOwner.get(field.visibleWhenOptionId);
-  if (ownerFieldId == null) return true;
-  return values[String(ownerFieldId)] === String(field.visibleWhenOptionId);
+  const owner = fields.find((item) => item.optionIds.has(field.visibleWhenOptionId ?? -1));
+  if (!owner) return true;
+  const selected = Number(values[String(owner.id)]);
+  if (!Number.isInteger(selected)) return false;
+  if (field.kind === "yes_no") return choiceShowsBilling(owner.optionLabels.get(selected) ?? "");
+  return selected === field.visibleWhenOptionId;
 }
 
 async function resolvePackage(conn: mysql.Connection, packageId: number): Promise<{ id: number; name: string }> {
@@ -573,14 +582,20 @@ async function readFieldMap(conn: mysql.Connection, handoverId: number): Promise
     required: false,
     visibleWhenOptionId: row.visible_when_option_id == null ? null : asNumber(row.visible_when_option_id),
     optionIds: new Set<number>(),
+    optionLabels: new Map<number, string>(),
   }));
   if (fields.length > 0) {
     const [optionRows] = await conn.query<RowDataPacket[]>(
-      `SELECT id, field_id FROM app_handover_option WHERE field_id IN (${fields.map(() => "?").join(",")})`,
+      `SELECT id, field_id, label FROM app_handover_option WHERE field_id IN (${fields.map(() => "?").join(",")})`,
       fields.map((field) => field.id),
     );
     const byField = new Map(fields.map((field) => [field.id, field]));
-    for (const row of optionRows) byField.get(asNumber(row.field_id))?.optionIds.add(asNumber(row.id));
+    for (const row of optionRows) {
+      const field = byField.get(asNumber(row.field_id));
+      const optionId = asNumber(row.id);
+      field?.optionIds.add(optionId);
+      field?.optionLabels.set(optionId, String(row.label ?? ""));
+    }
   }
   for (const field of fields) {
     byCategory.get(field.categoryId)?.push(field);
@@ -686,10 +701,6 @@ export async function saveHandover(
       if (category.entries.length > MAX_ENTRIES) throw new HandoverError(400, "Troppe voci in una sezione");
 
       const fieldById = new Map(fields.map((field) => [field.id, field]));
-      const optionOwner = new Map<number, number>();
-      for (const field of fields) {
-        for (const optionId of field.optionIds) optionOwner.set(optionId, field.id);
-      }
 
       for (let index = 0; index < category.entries.length; index += 1) {
         const rawEntry = assertRecord(category.entries[index], "Voce");
@@ -702,7 +713,7 @@ export async function saveHandover(
           if (normalized) values[String(field.id)] = normalized;
         }
         for (const field of fields) {
-          if (!fieldIsVisible(field, values, optionOwner)) delete values[String(field.id)];
+          if (!fieldIsVisible(field, values, fields)) delete values[String(field.id)];
         }
 
         const [inserted] = await conn.query<ResultSetHeader>(
@@ -724,7 +735,7 @@ export async function saveHandover(
         for (const rawLine of rawMaterials) {
           const line = assertRecord(rawLine, "Materiale");
           const field = fieldById.get(parseId(line.fieldId, "Materiale"));
-          if (!field || field.kind !== "materials" || !fieldIsVisible(field, values, optionOwner)) continue;
+          if (!field || field.kind !== "materials" || !fieldIsVisible(field, values, fields)) continue;
           const quantity = parseQuantity(line.quantity);
           const rawPackageId = line.packageId;
           const packageId = rawPackageId == null || rawPackageId === "" ? null : parseId(rawPackageId, "Pacchetto");
@@ -762,7 +773,7 @@ export async function saveHandover(
             const [match] = keptQueue.splice(matchIndex, 1);
             for (const line of match.lines) {
               const field = fieldById.get(line.fieldId);
-              if (!field || field.kind !== "materials" || !fieldIsVisible(field, values, optionOwner)) continue;
+              if (!field || field.kind !== "materials" || !fieldIsVisible(field, values, fields)) continue;
               const dedupe = `${field.id}:m:${line.materialId}`;
               if (seen.has(dedupe)) continue;
               seen.add(dedupe);

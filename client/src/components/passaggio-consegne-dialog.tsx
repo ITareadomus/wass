@@ -33,7 +33,7 @@ import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Textarea } from "@/components/ui/textarea";
-import { noteCategoryTone, noteIndexChipLabel } from "@/lib/note-operative-tone";
+import { noteCategoryTone, noteChoiceChipClass, noteChoiceShowsBilling, noteIndexChipLabel } from "@/lib/note-operative-tone";
 import { cn } from "@/lib/utils";
 
 type CatalogMaterial = { id: number; name: string };
@@ -121,7 +121,10 @@ function isFieldVisible(field: HandoverField, entry: HandoverEntry, fields: Hand
   if (field.visibleWhenOptionId == null) return true;
   const owner = fields.find((item) => item.options.some((option) => option.id === field.visibleWhenOptionId));
   if (!owner) return true;
-  return (entry.values[String(owner.id)] ?? "") === String(field.visibleWhenOptionId);
+  const selected = owner.options.find((option) => String(option.id) === (entry.values[String(owner.id)] ?? ""));
+  if (!selected) return false;
+  if (field.kind === "yes_no") return noteChoiceShowsBilling(selected.label);
+  return selected.id === field.visibleWhenOptionId;
 }
 
 function MaterialTag({
@@ -701,6 +704,7 @@ function EntryFrame({
 
 
 function Section({
+  categoryId,
   title,
   dayOnly = false,
   hint,
@@ -708,6 +712,7 @@ function Section({
   actions,
   children,
 }: {
+  categoryId: number;
   title: string;
   dayOnly?: boolean;
   hint: string;
@@ -715,7 +720,7 @@ function Section({
   actions: ReactNode;
   children: ReactNode;
 }) {
-  const tone = noteCategoryTone(title, dayOnly);
+  const tone = noteCategoryTone(categoryId, dayOnly);
   return (
     <section className={cn("overflow-hidden rounded-2xl border-2 bg-card shadow-sm", tone.border)}>
       <div className={cn("flex flex-wrap items-center gap-3 px-4 py-3.5", tone.header)}>
@@ -841,14 +846,13 @@ function handoverIsEmpty(doc: HandoverDoc): boolean {
   return !doc.categories.some((category) => category.entries.some((entry) => entryHasContent(readEntry(category, entry))));
 }
 
-function groupFlow<T extends { bits: { choice: string | null } }>(name: string, entries: T[]): T[] {
-  const label = name.toLocaleLowerCase("it");
-  if (!label.includes("ritir") && !label.includes("consegn")) return entries;
+function groupFlow<T extends { bits: { choice: string | null } }>(_name: string, entries: T[]): T[] {
   const rank = (choice: string | null) => {
     const value = choice?.toLocaleLowerCase("it") ?? "";
     if (value === "ritiro") return 0;
     if (value === "consegna") return 1;
-    return 2;
+    if (value.startsWith("lavaggio")) return 2;
+    return 3;
   };
   return entries
     .map((entry, index) => ({ entry, index }))
@@ -905,7 +909,7 @@ function ReadSheet({ doc }: { doc: HandoverDoc }) {
               type="button"
               className={cn(
                 "rounded-full border px-2.5 py-1 text-xs font-semibold hover:opacity-80",
-                noteCategoryTone(category.name, category.dayOnly).chip,
+                noteCategoryTone(category.id, category.dayOnly).chip,
               )}
               onClick={() => document.getElementById(`handover-cat-${category.id}`)?.scrollIntoView({ behavior: "smooth", block: "start" })}
             >
@@ -915,9 +919,9 @@ function ReadSheet({ doc }: { doc: HandoverDoc }) {
         </div>
       </nav>
       {sections.map(({ category, entries }) => (
-        <section id={`handover-cat-${category.id}`} key={category.id} className={cn("scroll-mt-14 overflow-hidden rounded-2xl border-2 bg-card shadow-sm", noteCategoryTone(category.name, category.dayOnly).border)}>
-          <header className={cn("flex items-center justify-between gap-3 border-b px-4 py-2.5", noteCategoryTone(category.name, category.dayOnly).header, noteCategoryTone(category.name, category.dayOnly).border)}>
-            <h3 className={cn("text-base font-semibold", noteCategoryTone(category.name, category.dayOnly).title)}>{category.name}</h3>
+        <section id={`handover-cat-${category.id}`} key={category.id} className={cn("scroll-mt-14 overflow-hidden rounded-2xl border-2 bg-card shadow-sm", noteCategoryTone(category.id, category.dayOnly).border)}>
+          <header className={cn("flex items-center justify-between gap-3 border-b px-4 py-2.5", noteCategoryTone(category.id, category.dayOnly).header, noteCategoryTone(category.id, category.dayOnly).border)}>
+            <h3 className={cn("text-base font-semibold", noteCategoryTone(category.id, category.dayOnly).title)}>{category.name}</h3>
             <span className="rounded-full bg-background px-2 py-0.5 text-[11px] font-medium text-muted-foreground ring-1 ring-border/80">
               {entries.length}
             </span>
@@ -929,7 +933,6 @@ function ReadSheet({ doc }: { doc: HandoverDoc }) {
             {entries.map(({ entry, bits }) => {
               const straordinaria = category.name.toLocaleLowerCase("it").includes("straordinar");
               const premium = bits.code ? premiumByCode.has(bits.code.trim().toLowerCase()) : false;
-              const isPickup = bits.choice?.toLocaleLowerCase("it") === "ritiro";
               const clock = bits.time ? bits.time.replace(/^0(\d:)/, "$1") : null;
               const deadline = clock ? `entro le ${clock}` : null;
               return (
@@ -953,9 +956,7 @@ function ReadSheet({ doc }: { doc: HandoverDoc }) {
                     <span
                       className={cn(
                         "inline-flex items-center rounded border px-2 py-0.5 text-xs font-medium uppercase",
-                        isPickup
-                          ? "border-sky-600 bg-sky-100 text-sky-800 dark:border-sky-400 dark:bg-sky-950 dark:text-sky-200"
-                          : "border-purple-600 bg-purple-100 text-purple-900 dark:border-purple-400 dark:bg-purple-950 dark:text-purple-200",
+                        noteChoiceChipClass(bits.choice),
                       )}
                     >
                       {bits.choice}
@@ -1858,6 +1859,7 @@ function PassaggioConsegneDialog({
                       return (
                         <Section
                           key={category.id}
+                          categoryId={category.id}
                           title={category.name}
                           hint=""
                           count={category.entries.length}
@@ -1904,8 +1906,8 @@ function PassaggioConsegneDialog({
                       {custom.length === 0 ? null : (
                         <div className="space-y-3 border-t p-3">
                           {custom.map((category) => (
-                            <div key={category.id} className={cn("overflow-hidden rounded-md border-2", noteCategoryTone(category.name, true).border)}>
-                              <div className={cn("flex items-center gap-2 px-3 py-2", noteCategoryTone(category.name, true).header)}>
+                            <div key={category.id} className={cn("overflow-hidden rounded-md border-2", noteCategoryTone(category.id, true).border)}>
+                              <div className={cn("flex items-center gap-2 px-3 py-2", noteCategoryTone(category.id, true).header)}>
                                 <Input
                                   value={category.name}
                                   className="h-9 bg-background text-sm font-medium"
@@ -1941,6 +1943,7 @@ function PassaggioConsegneDialog({
                     {notes.map((category) => (
                       <Section
                         key={category.id}
+                        categoryId={category.id}
                         title={category.name}
                         hint=""
                         count={category.entries.length}

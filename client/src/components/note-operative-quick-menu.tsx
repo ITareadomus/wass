@@ -67,7 +67,7 @@ export function NoteOperativeQuickMenu({
       ) : (
         <div className="flex max-h-64 flex-col gap-1 overflow-y-auto">
           {categories.map((category) => {
-            const tone = noteCategoryTone(category.name, category.dayOnly);
+            const tone = noteCategoryTone(category.id, category.dayOnly);
             const open = category.id === categoryId;
             return (
               <div key={category.id}>

@@ -1,6 +1,6 @@
 import { ClipboardList } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { noteCategoryTone } from "@/lib/note-operative-tone";
+import { noteCategoryTone, noteChoiceChipClass } from "@/lib/note-operative-tone";
 import type { NoteOperativeHit } from "@/lib/note-operative-matches";
 import { cn } from "@/lib/utils";
 
@@ -31,15 +31,14 @@ export function NoteOperativeTaskPanel({
       </div>
       <div className="min-h-0 flex-1 space-y-2 overflow-y-auto pr-0.5">
         {hits.map((hit) => {
-          const tone = noteCategoryTone(hit.category, hit.dayOnly);
+          const tone = noteCategoryTone(hit.categoryId, hit.dayOnly);
           return (
-            <section key={hit.category} className={cn("overflow-hidden rounded-xl border-2 bg-card shadow-sm", tone.border)}>
+            <section key={hit.categoryId} className={cn("overflow-hidden rounded-xl border-2 bg-card shadow-sm", tone.border)}>
               <header className={cn("border-b px-3 py-1.5 text-sm font-semibold", tone.header, tone.border, tone.title)}>
                 {hit.category}
               </header>
               <ul>
                 {hit.entries.map((entry, index) => {
-                  const isPickup = entry.choice?.toLocaleLowerCase("it") === "ritiro";
                   const clock = entry.time ? entry.time.replace(/^0(\d:)/, "$1") : null;
                   return (
                     <li key={`${hit.category}-${index}`} className="border-b border-border/50 px-3 py-2 last:border-b-0">
@@ -49,9 +48,7 @@ export function NoteOperativeTaskPanel({
                             <span
                               className={cn(
                                 "inline-flex items-center rounded border px-2 py-0.5 text-xs font-medium uppercase",
-                                isPickup
-                                  ? "border-sky-600 bg-sky-100 text-sky-800 dark:border-sky-400 dark:bg-sky-950 dark:text-sky-200"
-                                  : "border-purple-600 bg-purple-100 text-purple-900 dark:border-purple-400 dark:bg-purple-950 dark:text-purple-200",
+                                noteChoiceChipClass(entry.choice),
                               )}
                             >
                               {entry.choice}

@@ -67,6 +67,14 @@ function diamondColors(level: { color: string; colorBg: string }) {
   };
 }
 
+/** Il livello aggiunto, di prova o per la giornata, resta verde anche se il livello successivo ha un altro colore. */
+const EXTRA_GREEN = {
+  light: "#86EFAC",
+  mid: "#22C55E",
+  dark: "#14532D",
+  stroke: "#3DCF63",
+};
+
 function Diamond({
   gradientId,
   colors,
@@ -226,7 +234,6 @@ export function CleanerTriadMark({
   const dim =
     size === "sm" ? "h-[11px] w-[9px]" : size === "lg" ? "h-10 w-8" : "h-3.5 w-[11px]";
   const colors = diamondColors(level);
-  const clockColors = diamondColors(raised ?? level);
 
   return (
     <span
@@ -250,7 +257,7 @@ export function CleanerTriadMark({
         <Diamond
           key={`extra-${index}`}
           gradientId={`triad-${reactId}-clock-${index}`}
-          colors={clockColors}
+          colors={EXTRA_GREEN}
           className={dim}
           icon={size === "sm" ? undefined : "clock"}
         />

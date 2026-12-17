@@ -6,25 +6,35 @@ export function noteIndexChipLabel(name: string): string {
   return name;
 }
 
-export function noteCategoryTone(name: string, dayOnly = false): NoteCategoryTone {
-  const label = name.toLocaleLowerCase("it");
-  const key = dayOnly
-    ? "gray"
-    : label.includes("note generali")
-      ? "teal"
-      : label.includes("straordinar")
-        ? "purple"
-        : label.includes("non fare") || label.includes("da non")
-          ? "red"
-          : label.includes("svest")
-            ? "blue"
-            : label.includes("ritir") || label.includes("consegn")
-              ? "fuchsia"
-              : label.includes("spostament") || label.includes("ripianif")
-                ? "orange"
-                : label.includes("doppi")
-                  ? "yellow"
-                  : "gray";
+export function noteChoiceShowsBilling(label: string): boolean {
+  const value = label.trim().toLocaleLowerCase("it");
+  return value === "consegna" || value === "lavaggio on-site";
+}
+
+export function noteChoiceChipClass(label: string): string {
+  const value = label.trim().toLocaleLowerCase("it");
+  if (value === "ritiro") {
+    return "border-sky-600 bg-sky-100 text-sky-800 dark:border-sky-400 dark:bg-sky-950 dark:text-sky-200";
+  }
+  if (value === "lavaggio on-site") {
+    return "border-fuchsia-600 bg-fuchsia-100 text-fuchsia-900 dark:border-fuchsia-400 dark:bg-fuchsia-950 dark:text-fuchsia-200";
+  }
+  return "border-purple-600 bg-purple-100 text-purple-900 dark:border-purple-400 dark:bg-purple-950 dark:text-purple-200";
+}
+
+const CATEGORY_TONE_BY_ID: Record<number, string> = {
+  1: "yellow",
+  2: "red",
+  3: "blue",
+  4: "purple",
+  5: "fuchsia",
+  6: "orange",
+  7: "teal",
+  10: "green",
+};
+
+export function noteCategoryTone(categoryId: number, dayOnly = false): NoteCategoryTone {
+  const key = dayOnly ? "gray" : CATEGORY_TONE_BY_ID[categoryId] ?? "gray";
   const tones: Record<string, NoteCategoryTone> = {
     yellow: {
       title: "text-yellow-800 dark:text-yellow-200",
@@ -67,6 +77,12 @@ export function noteCategoryTone(name: string, dayOnly = false): NoteCategoryTon
       header: "bg-teal-100 dark:bg-teal-950/50",
       border: "border-teal-600",
       chip: "border-teal-600 bg-teal-100 text-teal-900 dark:border-teal-400 dark:bg-teal-950 dark:text-teal-200",
+    },
+    green: {
+      title: "text-green-800 dark:text-green-200",
+      header: "bg-green-100 dark:bg-green-950/50",
+      border: "border-green-600",
+      chip: "border-green-600 bg-green-100 text-green-900 dark:border-green-400 dark:bg-green-950 dark:text-green-200",
     },
     gray: {
       title: "text-gray-700 dark:text-gray-200",

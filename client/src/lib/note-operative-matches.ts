@@ -9,6 +9,7 @@ export type NoteOperativeEntryView = {
 };
 
 export type NoteOperativeHit = {
+  categoryId: number;
   category: string;
   dayOnly: boolean;
   entries: NoteOperativeEntryView[];
@@ -53,7 +54,13 @@ function fieldVisible(field: Field, entry: Entry, fields: Field[]): boolean {
   if (field.visibleWhenOptionId == null) return true;
   const owner = fields.find((item) => item.options.some((option) => option.id === field.visibleWhenOptionId));
   if (!owner) return false;
-  return textOf(entry, owner.id) === String(field.visibleWhenOptionId);
+  const selected = owner.options.find((option) => String(option.id) === textOf(entry, owner.id));
+  if (!selected) return false;
+  if (field.kind === "yes_no") {
+    const label = selected.label.trim().toLocaleLowerCase("it");
+    return label === "consegna" || label === "lavaggio on-site";
+  }
+  return String(selected.id) === String(field.visibleWhenOptionId);
 }
 
 function entryView(category: Category, entry: Entry): { code: string; view: NoteOperativeEntryView } {
@@ -117,7 +124,7 @@ export function noteOperativeHits(doc: NoteOperativeDoc | null | undefined, logi
       if (!read.code || codeKey(read.code) !== wanted) continue;
       entries.push(read.view);
     }
-    if (entries.length) hits.push({ category: category.name, dayOnly: category.dayOnly === true, entries });
+    if (entries.length) hits.push({ categoryId: category.id ?? 0, category: category.name, dayOnly: category.dayOnly === true, entries });
   }
   return hits;
 }
