@@ -69,9 +69,9 @@ function diamondColors(level: { color: string; colorBg: string }) {
 
 /** Il livello aggiunto, di prova o per la giornata, resta verde anche se il livello successivo ha un altro colore. */
 const EXTRA_GREEN = {
-  light: "#86EFAC",
-  mid: "#22C55E",
-  dark: "#14532D",
+  light: "#1B6B3A",
+  mid: "#14532D",
+  dark: "#0B3A1E",
   stroke: "#3DCF63",
 };
 
@@ -120,8 +120,8 @@ function Diamond({
         <g
           transform="translate(5 6.15)"
           fill="none"
-          stroke={mixHex(strokeColor ?? colors.stroke, "#000000", 0.35)}
-          strokeWidth="0.7"
+          stroke="#F0FDF4"
+          strokeWidth="0.85"
           strokeLinecap="round"
         >
           <circle r="1.9" />

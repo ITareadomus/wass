@@ -567,7 +567,7 @@ export default function GenerateAssignments() {
       const locked = new Set((detail.lockedTaskIds ?? []).map((id) => Number(id)));
       const released = new Set((detail.releasedTaskIds ?? []).map((id) => Number(id)));
       const apply = (tasks: Task[]) => tasks.map((task) => {
-        const id = Number((task as { task_id?: number }).task_id);
+        const id = Number((task as { task_id?: number; id?: string | number }).task_id ?? (task as { id?: string | number }).id);
         if (locked.has(id)) return { ...task, locked: true, locked_reason: "Task Annullati" };
         if (released.has(id) && (task as { locked_reason?: string | null }).locked_reason === "Task Annullati") {
           return { ...task, locked: false, locked_reason: null };
@@ -577,6 +577,7 @@ export default function GenerateAssignments() {
       setEarlyOutTasks(apply);
       setHighPriorityTasks(apply);
       setLowPriorityTasks(apply);
+      setAllTasksWithAssignments(apply);
     };
     window.addEventListener("wass-cancelled-task-locks", onCancelledLocks);
     return () => window.removeEventListener("wass-cancelled-task-locks", onCancelledLocks);
