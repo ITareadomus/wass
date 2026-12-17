@@ -49,7 +49,6 @@ import { NoteOperativeQuickMenu, type NoteQuickCategory } from "@/components/not
 import { NoteOperativeTaskPanel } from "@/components/note-operative-task-panel";
 import { SequenceSummaryViolationIndicator } from "@/components/sequence-summary-violation-indicator";
 import { ignoreTriadeMismatch, useTriadeMismatchIgnored } from "@/lib/triade-mismatch-ignore";
-import { isBetaTesterAccess } from "@/lib/auth-role";
 import { usePassaggioConsegneEnabled } from "@/lib/passaggio-consegne-enabled";
 import { noteOperativeHits, type NoteOperativeDoc } from "@/lib/note-operative-matches";
 import { requestOpenNoteOperative } from "@/lib/note-operative-open";
@@ -714,7 +713,6 @@ export default function TaskCard({
   const triadeEnabled = useTriadeEnabled();
   const noteOperativeOn =
     usePassaggioConsegneEnabled() &&
-    isBetaTesterAccess() &&
     (typeof window === "undefined" || !window.location.pathname.includes("/alg-test"));
   const noteDoc = useQuery<NoteOperativeDoc>({
     queryKey: ["/api/handover", "peek", effectiveWorkDate],

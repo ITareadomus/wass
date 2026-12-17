@@ -1,5 +1,15 @@
 import { QueryClient, QueryFunction } from "@tanstack/react-query";
 
+function wassUserHeader(): Record<string, string> {
+  try {
+    const raw = localStorage.getItem("user");
+    const username = raw ? String(JSON.parse(raw)?.username ?? "").trim() : "";
+    return username ? { "x-wass-username": username } : {};
+  } catch {
+    return {};
+  }
+}
+
 async function throwIfResNotOk(res: Response) {
   if (!res.ok) {
     const text = (await res.text()) || res.statusText;
@@ -29,7 +39,10 @@ export async function apiRequest(
 ): Promise<Response> {
   const res = await fetch(url, {
     method,
-    headers: data ? { "Content-Type": "application/json" } : {},
+    headers: {
+      ...(data ? { "Content-Type": "application/json" } : {}),
+      ...wassUserHeader(),
+    },
     body: data ? JSON.stringify(data) : undefined,
     credentials: "include",
   });

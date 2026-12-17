@@ -65,11 +65,11 @@ export type HandoverCategory = {
   entries: HandoverEntry[];
 };
 
-export type HandoverMaterial = { id: number; name: string };
+export type HandoverMaterial = { id: number; name: string; deletable: boolean };
 
 export type HandoverPackageItem = { materialId: number; name: string; quantity: number };
 
-export type HandoverPackage = { id: number; name: string; items: HandoverPackageItem[] };
+export type HandoverPackage = { id: number; name: string; deletable: boolean; items: HandoverPackageItem[] };
 
 export type HandoverDocument = {
   date: string;
@@ -164,14 +164,18 @@ async function ensureHandover(conn: mysql.Connection, date: string): Promise<num
 
 async function listMaterials(conn: mysql.Connection): Promise<HandoverMaterial[]> {
   const [rows] = await conn.query<RowDataPacket[]>(
-    `SELECT id, name FROM app_handover_material WHERE deleted_at IS NULL ORDER BY sort_order, id`,
+    `SELECT id, name, deletable FROM app_handover_material WHERE deleted_at IS NULL ORDER BY sort_order, id`,
   );
-  return rows.map((row) => ({ id: asNumber(row.id), name: String(row.name ?? "") }));
+  return rows.map((row) => ({
+    id: asNumber(row.id),
+    name: String(row.name ?? ""),
+    deletable: Number(row.deletable) === 1,
+  }));
 }
 
 async function listPackages(conn: mysql.Connection): Promise<HandoverPackage[]> {
   const [rows] = await conn.query<RowDataPacket[]>(
-    `SELECT p.id, p.name, i.material_id, m.name AS material_name, i.quantity
+    `SELECT p.id, p.name, p.deletable, i.material_id, m.name AS material_name, i.quantity
      FROM app_handover_material_package p
      LEFT JOIN app_handover_material_package_item i ON i.package_id = p.id
      LEFT JOIN app_handover_material m ON m.id = i.material_id AND m.deleted_at IS NULL
@@ -184,7 +188,7 @@ async function listPackages(conn: mysql.Connection): Promise<HandoverPackage[]> 
     const id = asNumber(row.id);
     let pack = byId.get(id);
     if (!pack) {
-      pack = { id, name: String(row.name ?? ""), items: [] };
+      pack = { id, name: String(row.name ?? ""), deletable: Number(row.deletable) === 1, items: [] };
       byId.set(id, pack);
       packages.push(pack);
     }
@@ -513,6 +517,7 @@ async function resolveMaterial(
   conn: mysql.Connection,
   materialId: number | null,
   name: string,
+  deletable: boolean,
 ): Promise<{ id: number; name: string }> {
   const trimmed = name.trim();
   if (!trimmed) throw new HandoverError(400, "Materiale senza nome");
@@ -542,8 +547,8 @@ async function resolveMaterial(
   const [maxRow] = await conn.query<RowDataPacket[]>(`SELECT COALESCE(MAX(sort_order), 0) AS n FROM app_handover_material`);
   try {
     const [inserted] = await conn.query<ResultSetHeader>(
-      `INSERT INTO app_handover_material (name, sort_order, active, created_at) VALUES (?, ?, 1, NOW())`,
-      [trimmed, asNumber(maxRow[0]?.n) + 10],
+      `INSERT INTO app_handover_material (name, sort_order, active, created_at, deletable) VALUES (?, ?, 1, NOW(), ?)`,
+      [trimmed, asNumber(maxRow[0]?.n) + 10, deletable ? 1 : 0],
     );
     return { id: asNumber(inserted.insertId), name: trimmed };
   } catch (error) {
@@ -678,6 +683,7 @@ async function snapshotDeletedMaterialLines(
 export async function saveHandover(
   date: string,
   body: unknown,
+  deletable = false,
 ): Promise<{ materials: HandoverMaterial[]; lockedTaskIds: number[]; releasedTaskIds: number[] }> {
   if (!isWorkDate(date)) throw new HandoverError(400, "Data non valida");
   const payload = assertRecord(body, "Documento");
@@ -755,6 +761,7 @@ export async function saveHandover(
             conn,
             line.materialId == null || line.materialId === "" ? null : parseId(line.materialId, "Materiale"),
             String(line.name ?? ""),
+            deletable,
           );
           const dedupe = `${field.id}:m:${material.id}`;
           if (seen.has(dedupe)) continue;
@@ -894,10 +901,11 @@ export async function retireHandoverMaterial(materialId: number): Promise<void> 
   if (!Number.isInteger(materialId) || materialId <= 0) throw new HandoverError(400, "Materiale non valido");
   await withTx(async (conn) => {
     const [rows] = await conn.query<RowDataPacket[]>(
-      `SELECT id, deleted_at FROM app_handover_material WHERE id = ?`,
+      `SELECT id, deleted_at, deletable FROM app_handover_material WHERE id = ?`,
       [materialId],
     );
     if (!rows[0]) throw new HandoverError(404, "Materiale non trovato");
+    if (Number(rows[0].deletable) !== 1) throw new HandoverError(403, "Questo materiale non si può eliminare dalla maschera");
     if (rows[0].deleted_at != null) return;
     await conn.query(`UPDATE app_handover_material SET deleted_at = NOW() WHERE id = ?`, [materialId]);
   });
@@ -945,28 +953,30 @@ async function replacePackageItems(
   }
 }
 
-export async function createHandoverPackage(name: unknown, rawItems: unknown): Promise<HandoverPackage> {
+export async function createHandoverPackage(name: unknown, rawItems: unknown, deletable = false): Promise<HandoverPackage> {
   const { label, items } = readPackageDraft(name, rawItems);
 
   return withTx(async (conn) => {
     const names = await materialNames(conn, items);
 
     const [existing] = await conn.query<RowDataPacket[]>(
-      `SELECT id, deleted_at FROM app_handover_material_package WHERE name = ? LIMIT 1`,
+      `SELECT id, deleted_at, deletable FROM app_handover_material_package WHERE name = ? LIMIT 1`,
       [label],
     );
     let packageId: number;
+    let canDelete = deletable;
     if (existing[0]) {
       if (existing[0].deleted_at == null) throw new HandoverError(409, "Esiste già un pacchetto con questo nome");
       packageId = asNumber(existing[0].id);
+      canDelete = Number(existing[0].deletable) === 1;
       await conn.query(`UPDATE app_handover_material_package SET active = 1, deleted_at = NULL, name = ? WHERE id = ?`, [label, packageId]);
     } else {
       const [maxRow] = await conn.query<RowDataPacket[]>(
         `SELECT COALESCE(MAX(sort_order), 0) AS n FROM app_handover_material_package`,
       );
       const [inserted] = await conn.query<ResultSetHeader>(
-        `INSERT INTO app_handover_material_package (name, sort_order, active, created_at) VALUES (?, ?, 1, NOW())`,
-        [label, asNumber(maxRow[0]?.n) + 10],
+        `INSERT INTO app_handover_material_package (name, sort_order, active, created_at, deletable) VALUES (?, ?, 1, NOW(), ?)`,
+        [label, asNumber(maxRow[0]?.n) + 10, deletable ? 1 : 0],
       );
       packageId = asNumber(inserted.insertId);
     }
@@ -976,6 +986,7 @@ export async function createHandoverPackage(name: unknown, rawItems: unknown): P
     return {
       id: packageId,
       name: label,
+      deletable: canDelete,
       items: items.map((item) => ({
         materialId: item.materialId,
         name: names.get(item.materialId) ?? "",
@@ -990,7 +1001,7 @@ export async function updateHandoverPackage(packageId: number, name: unknown, ra
   const { label, items } = readPackageDraft(name, rawItems);
   return withTx(async (conn) => {
     const [rows] = await conn.query<RowDataPacket[]>(
-      `SELECT id, deleted_at FROM app_handover_material_package WHERE id = ?`,
+      `SELECT id, deleted_at, deletable FROM app_handover_material_package WHERE id = ?`,
       [packageId],
     );
     if (!rows[0] || rows[0].deleted_at != null) throw new HandoverError(404, "Pacchetto non trovato");
@@ -1005,6 +1016,7 @@ export async function updateHandoverPackage(packageId: number, name: unknown, ra
     return {
       id: packageId,
       name: label,
+      deletable: Number(rows[0].deletable) === 1,
       items: items.map((item) => ({
         materialId: item.materialId,
         name: names.get(item.materialId) ?? "",
@@ -1018,10 +1030,11 @@ export async function retireHandoverPackage(packageId: number): Promise<void> {
   if (!Number.isInteger(packageId) || packageId <= 0) throw new HandoverError(400, "Pacchetto non valido");
   await withTx(async (conn) => {
     const [rows] = await conn.query<RowDataPacket[]>(
-      `SELECT id, deleted_at FROM app_handover_material_package WHERE id = ?`,
+      `SELECT id, deleted_at, deletable FROM app_handover_material_package WHERE id = ?`,
       [packageId],
     );
     if (!rows[0]) throw new HandoverError(404, "Pacchetto non trovato");
+    if (Number(rows[0].deletable) !== 1) throw new HandoverError(403, "Questo pacchetto non si può eliminare dalla maschera");
     if (rows[0].deleted_at != null) return;
     await conn.query(`UPDATE app_handover_material_package SET deleted_at = NOW() WHERE id = ?`, [packageId]);
   });

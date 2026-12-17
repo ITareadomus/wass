@@ -2599,17 +2599,12 @@ const buildBracePath = (x1: number, x2: number, yTop = 4, yBottom = 20) => {
                     </div>
                   ) : null}
                   <div className="flex items-center justify-between gap-3">
-                    <div className="min-w-0">
-                      <Label
-                        htmlFor="essential-timeline-switch"
-                        className="cursor-pointer text-sm font-medium leading-none text-custom-blue"
-                      >
-                        Timeline essenziale
-                      </Label>
-                      <p className="mt-1 text-xs leading-4 text-muted-foreground">
-                        Parte dal primo appartamento, non dall&apos;orario di convocazione.
-                      </p>
-                    </div>
+                    <Label
+                      htmlFor="essential-timeline-switch"
+                      className="cursor-pointer text-sm font-medium leading-none text-custom-blue"
+                    >
+                      Timeline essenziale
+                    </Label>
                     <Switch
                       id="essential-timeline-switch"
                       data-viewer-allow=""

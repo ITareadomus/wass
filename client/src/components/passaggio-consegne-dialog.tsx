@@ -4,9 +4,8 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { apiRequest } from "@/lib/queryClient";
 import { addDays, format, startOfDay } from "date-fns";
 import { it } from "date-fns/locale";
-import { CalendarIcon, ChevronLeft, ChevronRight, ClipboardList, FileText, Loader2, Pencil, Plus, Trash2, X } from "lucide-react";
+import { CalendarIcon, ChevronLeft, ChevronRight, ClipboardList, FileText, Loader2, Package, Pencil, Plus, Trash2, X } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
-import { isBetaTesterAccess } from "@/lib/auth-role";
 import { usePassaggioConsegneEnabled } from "@/lib/passaggio-consegne-enabled";
 import { noteOperativeOpenDate, useNoteOperativeOpenToken } from "@/lib/note-operative-open";
 import {
@@ -36,11 +35,11 @@ import { Textarea } from "@/components/ui/textarea";
 import { noteCategoryTone, noteChoiceChipClass, noteChoiceShowsBilling, noteIndexChipLabel } from "@/lib/note-operative-tone";
 import { cn } from "@/lib/utils";
 
-type CatalogMaterial = { id: number; name: string };
+type CatalogMaterial = { id: number; name: string; deletable?: boolean };
 
 type PackageItem = { materialId: number; name: string; quantity: number };
 
-type MaterialPackage = { id: number; name: string; items: PackageItem[] };
+type MaterialPackage = { id: number; name: string; deletable?: boolean; items: PackageItem[] };
 
 type MaterialLine = {
   fieldId: number;
@@ -292,7 +291,15 @@ function MaterialPicker({
       <div className="flex min-h-9 flex-wrap items-center gap-1.5 rounded-md border border-border/70 bg-background px-2 py-1.5">
         {chosen.map((tag) => {
           const chip = (
-            <span className="inline-flex h-6 items-center rounded-full border border-custom-blue bg-background px-2.5 text-xs text-foreground">
+            <span
+              className={cn(
+                "inline-flex h-6 items-center gap-1 border px-2.5 text-xs text-foreground",
+                tag.items
+                  ? "rounded-md border-violet-600 bg-violet-50 dark:bg-violet-950/40"
+                  : "rounded-full border-custom-blue bg-background",
+              )}
+            >
+              {tag.items ? <Package className="h-3 w-3 text-violet-700 dark:text-violet-300" aria-hidden /> : null}
               {tag.label}
             </span>
           );
@@ -311,8 +318,8 @@ function MaterialPicker({
           <DialogHeader>
             <DialogTitle>Dotazioni</DialogTitle>
           </DialogHeader>
-          <div className="flex flex-col gap-2">
-            <span className="text-xs font-medium text-muted-foreground">Pacchetti</span>
+          <div className="flex flex-col gap-2 rounded-md border border-violet-300 bg-violet-50/70 p-3 dark:border-violet-800 dark:bg-violet-950/30">
+            <span className="text-xs font-semibold uppercase tracking-wide text-violet-800 dark:text-violet-200">Pacchetti</span>
             <div className="flex flex-wrap gap-2">
               {packages.map((item) => {
                 const quantity = packageQuantity(item.id);
@@ -321,16 +328,18 @@ function MaterialPicker({
                   key={item.id}
                   className={cn(
                     "inline-flex h-8 items-center rounded-md border bg-background text-sm",
-                    quantity > 0 ? "border-custom-blue text-foreground" : "border-border text-muted-foreground",
+                    quantity > 0 ? "border-violet-600 text-foreground" : "border-violet-300 text-violet-900 dark:border-violet-700 dark:text-violet-100",
                   )}
                 >
                   <PackageContents items={item.items}>
                     {quantity <= 0 ? (
-                      <button type="button" className="h-8 px-3 hover:text-foreground" onClick={() => setPackageQuantity(item, 1)}>
+                      <button type="button" className="inline-flex h-8 items-center gap-1.5 px-3 hover:text-foreground" onClick={() => setPackageQuantity(item, 1)}>
+                        <Package className="h-3.5 w-3.5" aria-hidden />
                         {item.name}
                       </button>
                     ) : (
-                      <span className="inline-flex h-8 items-center pl-3 text-foreground">
+                      <span className="inline-flex h-8 items-center gap-1.5 pl-3 text-foreground">
+                        <Package className="h-3.5 w-3.5 text-violet-700 dark:text-violet-300" aria-hidden />
                         {item.name}
                         <button type="button" className="h-8 w-7 text-base leading-none" aria-label="Diminuisci" onClick={() => setPackageQuantity(item, quantity - 1)}>
                           −
@@ -352,7 +361,7 @@ function MaterialPicker({
                       <Pencil className="h-3.5 w-3.5" />
                     </button>
                   ) : null}
-                  {onRemovePackage ? (
+                  {onRemovePackage && item.deletable ? (
                     <button
                       type="button"
                       className="h-8 w-7 text-base leading-none text-muted-foreground hover:text-foreground"
@@ -406,14 +415,16 @@ function MaterialPicker({
               </div>
             ) : null}
           </div>
-          <div className="flex flex-wrap gap-2">
+          <div className="flex flex-col gap-2 rounded-md border border-sky-300 bg-sky-50/70 p-3 dark:border-sky-800 dark:bg-sky-950/30">
+            <span className="text-xs font-semibold uppercase tracking-wide text-sky-800 dark:text-sky-200">Materiali</span>
+            <div className="flex flex-wrap gap-2">
             {catalog.map((item) => (
               <MaterialTag
                 key={item.id}
                 label={item.name}
                 value={quantityFor(item.id, item.name)}
                 onChange={(quantity) => setQuantity(item.id, item.name, quantity)}
-                onRemove={onRemoveCatalog ? () => onRemoveCatalog(item.id) : undefined}
+                onRemove={onRemoveCatalog && item.deletable ? () => onRemoveCatalog(item.id) : undefined}
               />
             ))}
             {extras.map((line) => (
@@ -443,6 +454,7 @@ function MaterialPicker({
             <Button type="button" variant="outline" className="h-9 border-border bg-background text-foreground hover:bg-muted" onClick={addCustom}>
               Aggiungi
             </Button>
+          </div>
           </div>
           <div className="flex justify-end">
             <Button type="button" onClick={() => setOpen(false)}>
@@ -761,13 +773,13 @@ export function PassaggioConsegneButton({ workDate }: { workDate: Date }) {
   const [open, setOpen] = useState(false);
   const dateKey = format(workDate, "yyyy-MM-dd");
   useEffect(() => {
-    if (!enabled || !isBetaTesterAccess() || openToken === 0 || openToken === seenToken.current) return;
+    if (!enabled || openToken === 0 || openToken === seenToken.current) return;
     if (noteOperativeOpenDate() !== dateKey) return;
     seenToken.current = openToken;
     setOpen(true);
   }, [enabled, openToken, dateKey]);
 
-  if (!enabled || !isBetaTesterAccess()) return null;
+  if (!enabled) return null;
 
   return (
     <>
@@ -1036,10 +1048,11 @@ function ReadSheet({ doc }: { doc: HandoverDoc }) {
 }
 
 function decorate(raw: HandoverDoc): HandoverDoc {
+  const deletable = (value: unknown) => value === true || value === 1;
   return {
     ...raw,
-    materials: raw.materials ?? [],
-    packages: raw.packages ?? [],
+    materials: (raw.materials ?? []).map((item) => ({ ...item, deletable: deletable(item.deletable) })),
+    packages: (raw.packages ?? []).map((item) => ({ ...item, deletable: deletable(item.deletable) })),
     categories: (raw.categories ?? []).map((category) => ({
       ...category,
       fields: category.fields ?? [],
@@ -1441,7 +1454,7 @@ function PassaggioConsegneDialog({
         setStatus(null);
         setLoading(false);
         if (preferEdit.current) setMode("edit");
-        else if (handoverIsEmpty(data)) setMode("read");
+        else setMode("read");
         preferEdit.current = false;
       } catch (error) {
         if (!alive) return;
@@ -1709,7 +1722,11 @@ function PassaggioConsegneDialog({
       void enqueue(() => persist(snapshot));
     }
     if (target.kind === "read") setMode("read");
-    if (target.kind === "close") onOpenChange(false);
+    if (target.kind === "close") {
+      preferEdit.current = false;
+      setMode("read");
+      onOpenChange(false);
+    }
     if (target.kind === "date") setDate(startOfDay(target.date));
     if (target.kind === "tomorrow") {
       preferEdit.current = true;
@@ -1788,6 +1805,7 @@ function PassaggioConsegneDialog({
                   <ChevronRight className="h-4 w-4" />
                 </Button>
               </div>
+              <div className="ml-auto flex shrink-0 items-center gap-2">
               {mode === "read" && !dayIsEmpty ? (
                 <Button
                   type="button"
@@ -1809,17 +1827,23 @@ function PassaggioConsegneDialog({
                 <Button
                   type="button"
                   size="sm"
-                  className="ml-auto"
                   onClick={() => requestLeave({ kind: "tomorrow" })}
                 >
                   Prepara per domani
                 </Button>
               )}
               {mode === "edit" ? (
-                <Button type="button" size="sm" variant="outline" onClick={() => setConfirmReset(true)}>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="border-2 border-red-600 bg-background text-red-600 hover:border-red-600 hover:bg-background hover:text-red-600"
+                  onClick={() => setConfirmReset(true)}
+                >
                   Azzera
                 </Button>
               ) : null}
+              </div>
             </div>
           </DialogHeader>
 
@@ -1979,7 +2003,7 @@ function PassaggioConsegneDialog({
           <AlertDialogFooter>
             <AlertDialogCancel>Annulla</AlertDialogCancel>
             <AlertDialogAction
-              className="border border-destructive bg-background text-destructive hover:bg-background hover:text-destructive"
+              className="border-2 border-red-600 bg-background text-red-600 hover:border-red-600 hover:bg-background hover:text-red-600"
               onClick={resetDay}
             >
               Azzera

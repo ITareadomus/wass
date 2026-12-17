@@ -271,6 +271,13 @@ function getCurrentUsername(req?: any): string {
   return req?.body?.created_by || req?.body?.modified_by || 'system';
 }
 
+/** Dalla maschera si elimina solo ciò che ha creato un account che non è admin. */
+async function handoverCreatedFromMaskIsDeletable(req: any): Promise<boolean> {
+  const { lookupAccountAccess } = await import("./services/account-access");
+  const access = await lookupAccountAccess(String(req.get("x-wass-username") || ""));
+  return String(access?.role || "").toLowerCase() !== "admin";
+}
+
 // ==================== ADAM helpers (MySQL) ====================
 type ActiveAdamOpsCache = {
   fetchedAtMs: number;
@@ -2923,7 +2930,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.post("/api/handover/packages", async (req, res) => {
     try {
       const { createHandoverPackage } = await import("./services/handover");
-      res.status(201).json(await createHandoverPackage(req.body?.name, req.body?.items));
+      res.status(201).json(await createHandoverPackage(req.body?.name, req.body?.items, await handoverCreatedFromMaskIsDeletable(req)));
     } catch (error: any) {
       const { status, body } = handoverError(error, "Impossibile creare il pacchetto");
       res.status(status).json(body);
@@ -2970,7 +2977,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const { isWorkDate, saveHandover } = await import("./services/handover");
       const date = String(req.body?.date ?? "");
       if (!isWorkDate(date)) return res.status(400).json({ error: "Data non valida" });
-      res.json(await saveHandover(date, req.body));
+      res.json(await saveHandover(date, req.body, await handoverCreatedFromMaskIsDeletable(req)));
     } catch (error: any) {
       const { status, body } = handoverError(error, "Impossibile salvare le note operative");
       res.status(status).json(body);

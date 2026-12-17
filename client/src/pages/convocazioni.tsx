@@ -1335,7 +1335,7 @@ export default function Convocazioni() {
     }
   };
 
-  const downloadConvocazioni = () => {
+  const downloadConvocazioni = async () => {
     const selected = filteredCleaners.filter((cleaner) => selectedCleaners.has(cleaner.id));
     if (selected.length === 0) {
       toast({
@@ -1344,10 +1344,39 @@ export default function Convocazioni() {
       });
       return;
     }
+    const legalById = new Map<number, { name: string; lastname: string; alias: string }>();
+    try {
+      const response = await fetch(
+        `/api/cleaners-aliases?date=${format(selectedDate, "yyyy-MM-dd")}`,
+        { cache: "no-store" },
+      );
+      if (response.ok) {
+        const data = await response.json();
+        for (const [id, row] of Object.entries(data?.aliases ?? {})) {
+          const record = row as { name?: string; lastname?: string; alias?: string };
+          legalById.set(Number(id), {
+            name: String(record.name ?? "").trim(),
+            lastname: String(record.lastname ?? "").trim(),
+            alias: String(record.alias ?? "").trim(),
+          });
+        }
+      }
+    } catch {
+      /* resta il nome in anagrafica */
+    }
     const groups = new Map<string, string[]>();
     for (const person of selected) {
       const time = (person.start_time || "10:00").slice(0, 5);
-      const name = `${person.name} ${person.lastname}`.replace(/\s+/g, " ").trim().toUpperCase();
+      const record = legalById.get(person.id);
+      const alias = (record?.alias || person.alias || "").trim();
+      const stored = `${record?.name ?? ""} ${record?.lastname ?? ""}`.replace(/\s+/g, " ").trim();
+      const roster = `${person.name} ${person.lastname}`.replace(/\s+/g, " ").trim();
+      const candidates = [stored, roster].filter(Boolean);
+      const real =
+        candidates.find((value) => value.toLocaleLowerCase("it") !== alias.toLocaleLowerCase("it")) ||
+        candidates[0] ||
+        "";
+      const name = real.toUpperCase();
       const list = groups.get(time) ?? [];
       list.push(name);
       groups.set(time, list);
