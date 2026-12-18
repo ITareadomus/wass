@@ -2,7 +2,7 @@ import { useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { format, parseISO } from "date-fns";
 import { it } from "date-fns/locale";
-import { Check, ChevronLeft, Loader2, RefreshCw, Undo2 } from "lucide-react";
+import { Check, ChevronLeft, KeyRound, Loader2, RefreshCw, Undo2 } from "lucide-react";
 import { Link } from "wouter";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -286,24 +286,47 @@ function KeyListPage({ kind }: { kind: ListKind }) {
         )}
       </div>
       <Dialog open={openKey != null} onOpenChange={(open) => { if (!open) setOpenKey(null); }}>
-        <DialogContent className="sm:max-w-md">
+        <DialogContent className="sm:max-w-lg">
           <DialogHeader>
-            <DialogTitle className="flex items-center gap-2">
-              Chiave {openKey?.logisticCode}
-              {openKey?.driverKey ? <DriverKeyBadge /> : null}
-            </DialogTitle>
+            <DialogTitle>{kind === "lost" ? "Chiave smarrita" : "Chiave non restituita"}</DialogTitle>
           </DialogHeader>
           {openKey ? (
-            <div className="space-y-1">
-              <p className="text-sm font-medium">{openKey.aptCode || "—"}</p>
-              <p className="text-sm text-muted-foreground">{openKey.customerName || "—"}</p>
-              <p className="text-sm">
-                {openKey.cleanerName || "Cleaner"}
-                {openKey.matricola ? ` · Matricola ${openKey.matricola}` : ""}
-              </p>
-              <p className="text-sm text-muted-foreground">
-                {format(parseISO(openKey.workDate), "EEEE d MMMM yyyy", { locale: it })}
-              </p>
+            <div className="space-y-3">
+              <div
+                className={cn(
+                  "flex items-start gap-4 rounded-xl border bg-card px-4 py-3 text-foreground",
+                  kind === "lost" ? "border-red-600" : "border-amber-500"
+                )}
+              >
+                <span
+                  className={cn(
+                    "mt-0.5 inline-flex h-11 shrink-0 items-center justify-center gap-1.5 rounded-full border-2 px-3 text-lg font-semibold tabular-nums",
+                    kind === "lost"
+                      ? "border-red-600 bg-red-600 text-white"
+                      : "border-amber-500 bg-amber-400 text-amber-950"
+                  )}
+                >
+                  <KeyRound className="h-5 w-5 shrink-0" aria-hidden />
+                  {openKey.logisticCode}
+                </span>
+                {openKey.driverKey ? <DriverKeyBadge className="mt-1" /> : null}
+                <span className="min-w-0 flex-1 space-y-1">
+                  <span
+                    className={cn(
+                      "block text-base font-semibold capitalize leading-snug",
+                      kind === "lost" ? "text-red-600 dark:text-red-300" : "text-amber-700 dark:text-amber-300"
+                    )}
+                  >
+                    {format(parseISO(openKey.workDate), "EEEE d MMMM yyyy", { locale: it })}
+                  </span>
+                  <span className="block text-sm font-medium leading-snug">{openKey.aptCode || "—"}</span>
+                  <span className="block text-sm leading-snug text-muted-foreground">{openKey.customerName || "—"}</span>
+                  <span className="block text-sm leading-snug text-muted-foreground">
+                    {openKey.cleanerName || "Cleaner"}
+                    {openKey.matricola ? ` · Matricola ${openKey.matricola}` : ""}
+                  </span>
+                </span>
+              </div>
               <KeyInternalNote
                 note={openKey.internalNote ?? ""}
                 readOnly={viewer}

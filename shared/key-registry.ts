@@ -58,6 +58,7 @@ export type KeyRegistryApartment = {
 export type KeyPriorAlert = {
   kind: "lost" | "unreturned";
   workDate: string;
+  taskId: number;
   logisticCode: string;
   cleanerName: string;
   matricola: string | null;
@@ -122,6 +123,8 @@ export type KeyRegistryCleaner = {
   cleanerId: number;
   name: string;
   lastname: string;
+  /** Nome breve usato in app. Se manca, si mostra nome e cognome. */
+  alias?: string | null;
   matricola: string | null;
   apartments: KeyRegistryApartment[];
 };

@@ -195,6 +195,23 @@ async function loadMatricole(cleanerIds: number[]): Promise<Map<number, string>>
   return out;
 }
 
+async function loadCleanerAliases(cleanerIds: number[]): Promise<Map<number, string>> {
+  const ids = [...new Set(cleanerIds.filter((id) => Number.isInteger(id) && id > 0))];
+  const out = new Map<number, string>();
+  if (ids.length === 0) return out;
+  try {
+    const result = await query(`SELECT cleaner_id, alias FROM aliases WHERE cleaner_id = ANY($1::int[])`, [ids]);
+    for (const row of result.rows) {
+      const id = Number(row.cleaner_id);
+      const alias = asText(row.alias);
+      if (Number.isInteger(id) && alias) out.set(id, alias);
+    }
+  } catch (error: any) {
+    console.warn("⚠️ Registro chiavi: alias non caricati:", error?.message || error);
+  }
+  return out;
+}
+
 async function loadExceptionCustomerNames(): Promise<Set<string>> {
   const names = new Set<string>();
   const ids = [...(await loadExceptionClientIds())];
@@ -356,6 +373,8 @@ export async function loadKeyRegistry(workDate: string): Promise<KeyRegistryPayl
     cleaner.matricola = matricole.get(cleaner.id) ?? null;
   }
 
+  const aliases = await loadCleanerAliases(cleaners.map((cleaner) => cleaner.id));
+
   const rows = buildKeyRegistry({
     cleaners,
     tasks,
@@ -370,6 +389,7 @@ export async function loadKeyRegistry(workDate: string): Promise<KeyRegistryPayl
     exceptionClientIds: await loadExceptionClientIds(),
   });
   for (const cleaner of rows) {
+    cleaner.alias = aliases.get(cleaner.cleanerId) ?? null;
     for (const apartment of cleaner.apartments) {
       apartment.internalNote =
         keyHandoverStatus(apartment) === "returned"
@@ -400,7 +420,7 @@ async function loadPriorAlerts(workDate: string, logisticCodes: string[]): Promi
   if (codes.length === 0) return byCode;
   const result = await query(
     `
-      SELECT to_char(work_date, 'YYYY-MM-DD') AS work_date, logistic_code, cleaner_name, matricola, apt_code, customer_name, lost
+      SELECT to_char(work_date, 'YYYY-MM-DD') AS work_date, task_id, logistic_code, cleaner_name, matricola, apt_code, customer_name, lost
       FROM hk_key_handovers
       WHERE work_date < $1::date
         AND logistic_code = ANY($2::text[])
@@ -412,10 +432,12 @@ async function loadPriorAlerts(workDate: string, logisticCodes: string[]): Promi
   for (const row of result.rows) {
     const logisticCode = String(row.logistic_code ?? "");
     const workDay = asWorkDate(row.work_date);
-    if (!logisticCode || !workDay) continue;
+    const taskId = Number(row.task_id);
+    if (!logisticCode || !workDay || !Number.isInteger(taskId) || taskId <= 0) continue;
     const alert: KeyPriorAlert = {
       kind: row.lost === true ? "lost" : "unreturned",
       workDate: workDay,
+      taskId,
       logisticCode,
       cleanerName: asText(row.cleaner_name) ?? "",
       matricola: asText(row.matricola),
@@ -438,7 +460,7 @@ function attachPriorAlerts(rows: KeyRegistryCleaner[], byCode: Map<string, KeyPr
       const alerts: KeyPriorAlert[] = [];
       for (const key of logisticCodeKeys(apartment.logisticCode)) {
         for (const alert of byCode.get(key) ?? []) {
-          const id = `${alert.kind}|${alert.workDate}|${alert.logisticCode}`;
+          const id = `${alert.kind}|${alert.workDate}|${alert.taskId}`;
           if (seen.has(id)) continue;
           seen.add(id);
           alerts.push(alert);

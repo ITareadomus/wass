@@ -53,6 +53,7 @@ type CleanerRow = {
   cleanerId: number;
   name: string;
   lastname: string;
+  alias?: string | null;
   matricola: string | null;
   apartments: Apartment[];
 };
@@ -77,6 +78,8 @@ function initialDate(): string {
 }
 
 function cleanerTitle(cleaner: CleanerRow): string {
+  const alias = cleaner.alias?.trim();
+  if (alias) return alias;
   const fullName = [cleaner.name, cleaner.lastname].filter(Boolean).join(" ").trim();
   return fullName || `Cleaner ${cleaner.cleanerId}`;
 }
@@ -421,6 +424,15 @@ function AdamCodeButton({
   );
 }
 
+function isOutWithCleaner(apartment: Apartment): boolean {
+  return (
+    apartment.physicalKey !== false &&
+    !apartment.keyStatesLocked &&
+    !apartment.lost &&
+    keyHandoverStatus(apartment) === "with_cleaner"
+  );
+}
+
 function flagsFor(status: KeyHandoverStatus): { prepared: boolean; delivered: boolean; returned: boolean; lost: boolean } {
   if (status === "returned") return { prepared: true, delivered: true, returned: true, lost: false };
   if (status === "with_cleaner") return { prepared: true, delivered: true, returned: false, lost: false };
@@ -458,7 +470,9 @@ export default function KeyRegistry() {
   const viewer = isViewerRole(getStoredUserRole());
   const [date, setDate] = useState(initialDate);
   const [pendingIds, setPendingIds] = useState<Set<number>>(new Set());
-  const [alertApartment, setAlertApartment] = useState<Apartment | null>(null);
+  const [alertTaskId, setAlertTaskId] = useState<number | null>(null);
+  const [priorPending, setPriorPending] = useState<Set<string>>(new Set());
+  const [returnCleanerId, setReturnCleanerId] = useState<number | null>(null);
   const [search, setSearch] = useState("");
   const [physicalOnly, setPhysicalOnly] = useState(false);
   const [sortOrder, setSortOrder] = useState<KeyRegistryOrder>("matricola");
@@ -690,6 +704,54 @@ export default function KeyRegistry() {
     }
   };
 
+  const resolvePriorAlert = async (alert: KeyPriorAlert) => {
+    const pendingKey = `${alert.workDate}:${alert.taskId}`;
+    if (viewer || priorPending.has(pendingKey)) return;
+    const previous = queryClient.getQueryData<RegistryPayload>(queryKey);
+    setPriorPending((current) => new Set(current).add(pendingKey));
+    if (previous) {
+      queryClient.setQueryData(queryKey, {
+        ...previous,
+        cleaners: previous.cleaners.map((cleaner) => ({
+          ...cleaner,
+          apartments: cleaner.apartments.map((item) => ({
+            ...item,
+            priorAlerts: (item.priorAlerts ?? []).filter(
+              (entry) => !(entry.workDate === alert.workDate && entry.taskId === alert.taskId)
+            ),
+          })),
+        })),
+      });
+    }
+    try {
+      if (alert.kind === "lost") {
+        await apiRequest("POST", "/api/key-registry/recovered", { date: alert.workDate, taskId: alert.taskId });
+      } else {
+        await apiRequest("POST", "/api/key-registry/delivered", {
+          date: alert.workDate,
+          taskId: alert.taskId,
+          status: "returned",
+        });
+      }
+      await queryClient.invalidateQueries({
+        predicate: (query) => String(query.queryKey[0] ?? "").startsWith("/api/key-registry"),
+      });
+    } catch (error) {
+      if (previous) queryClient.setQueryData(queryKey, previous);
+      toast({
+        title: alert.kind === "lost" ? "Chiave non ripristinata" : "Restituzione non salvata",
+        description: error instanceof Error ? error.message : "Riprova",
+        variant: "destructive",
+      });
+    } finally {
+      setPriorPending((current) => {
+        const nextIds = new Set(current);
+        nextIds.delete(pendingKey);
+        return nextIds;
+      });
+    }
+  };
+
   const recoverLost = async (apartment: Apartment) => {
     if (viewer || apartment.physicalKey === false || pendingIds.has(apartment.taskId)) return;
     const previous = queryClient.getQueryData<RegistryPayload>(queryKey);
@@ -717,6 +779,15 @@ export default function KeyRegistry() {
   };
 
   const payload = registryQuery.data;
+  const returnCleaner = (payload?.cleaners ?? []).find((cleaner) => cleaner.cleanerId === returnCleanerId) ?? null;
+  const returnKeys = returnCleaner?.apartments.filter(isOutWithCleaner) ?? [];
+  const alertApartment =
+    (payload?.cleaners ?? [])
+      .flatMap((cleaner) => cleaner.apartments)
+      .find((apartment) => apartment.taskId === alertTaskId) ?? null;
+  const priorAlerts = alertApartment?.priorAlerts ?? [];
+  const priorHasLost = priorAlerts.some((alert) => alert.kind === "lost");
+  const priorHasOpen = priorAlerts.some((alert) => alert.kind === "unreturned");
   const headingDate = format(parseISO(date), "EEEE d MMMM yyyy", { locale: it });
   const today = calendarDateInRome();
   const searchQuery = search.trim().toLowerCase();
@@ -744,7 +815,10 @@ export default function KeyRegistry() {
     const cleaners = searchQuery
       ? roster
           .map((cleaner) => {
-            const cleanerText = [cleanerTitle(cleaner), cleaner.matricola].filter(Boolean).join(" ").toLowerCase();
+            const cleanerText = [cleaner.alias, cleaner.name, cleaner.lastname, cleaner.matricola]
+              .filter(Boolean)
+              .join(" ")
+              .toLowerCase();
             if (cleanerText.includes(searchQuery)) return cleaner;
             const apartments = cleaner.apartments.filter((apartment) =>
               [apartment.logisticCode, apartment.aptCode, apartment.customerName, apartment.interventionType]
@@ -969,11 +1043,26 @@ export default function KeyRegistry() {
               const returned = tracked.filter(
                 (apartment) => keyHandoverStatus(apartment) === "returned"
               ).length;
+              const outKeys = cleaner.apartments.filter(isOutWithCleaner);
+              const cleanerName = cleanerTitle(cleaner);
               return (
                 <section key={cleaner.cleanerId} className="overflow-hidden rounded-2xl border bg-card shadow-sm">
-                  <header className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 border-b px-4 py-3">
-                    <h2 className="text-xl font-semibold">{cleanerTitle(cleaner)}</h2>
-                    <p className="text-lg font-medium tabular-nums">
+                  <header className="flex items-center gap-3 border-b px-4 py-3">
+                    <h2 className="min-w-0 truncate text-xl font-semibold">{cleanerName}</h2>
+                    {outKeys.length > 0 ? (
+                      <button
+                        type="button"
+                        data-testid="button-return-keys"
+                        data-viewer-allow=""
+                        title="Riconsegna chiavi"
+                        aria-label={`Riconsegna le chiavi di ${cleanerName}`}
+                        onClick={() => setReturnCleanerId(cleaner.cleanerId)}
+                        className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full border-2 border-amber-500 bg-white text-amber-500"
+                      >
+                        <KeyRound className="h-6 w-6" aria-hidden />
+                      </button>
+                    ) : null}
+                    <p className="ml-auto shrink-0 text-lg font-medium tabular-nums">
                       Matricola {cleaner.matricola ?? `ID ${cleaner.cleanerId}`}
                     </p>
                   </header>
@@ -1153,7 +1242,7 @@ export default function KeyRegistry() {
                               data-testid="button-prior-alert"
                               data-viewer-allow=""
                               aria-label={alertTone === "lost" ? "Chiave smarrita in un giorno precedente" : "Chiave non restituita in un giorno precedente"}
-                              onClick={() => setAlertApartment(apartment)}
+                              onClick={() => setAlertTaskId(apartment.taskId)}
                               className={cn(
                                 "inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full border-2 bg-white",
                                 alertTone === "lost" ? "border-red-600 text-red-600" : "border-amber-500 text-amber-500"
@@ -1194,33 +1283,116 @@ export default function KeyRegistry() {
           </div>
         )}
       </div>
-      <Dialog open={alertApartment !== null} onOpenChange={(open) => { if (!open) setAlertApartment(null); }}>
+      <Dialog
+        open={returnCleanerId !== null && returnKeys.length > 0}
+        onOpenChange={(open) => {
+          if (!open) setReturnCleanerId(null);
+        }}
+      >
         <DialogContent className="max-w-md">
           <DialogHeader>
+            <DialogTitle>Riconsegna chiavi</DialogTitle>
+            <DialogDescription>
+              {returnCleaner ? `${cleanerTitle(returnCleaner)} ha ancora queste chiavi. Tocca un codice per riconsegnarla.` : "Tocca un codice per riconsegnare la chiave."}
+            </DialogDescription>
+          </DialogHeader>
+          <ul className="space-y-2">
+            {returnKeys.map((apartment) => {
+              const pending = pendingIds.has(apartment.taskId);
+              return (
+                <li key={apartment.taskId}>
+                  <button
+                    type="button"
+                    data-testid="button-return-key-code"
+                    disabled={pending || viewer}
+                    aria-label={`Riconsegna chiave ${apartment.logisticCode}`}
+                    onClick={() => cycleStatus(apartment)}
+                    className="flex w-full items-center gap-4 rounded-xl border border-amber-500 bg-card px-4 py-3 text-left text-foreground touch-manipulation disabled:opacity-60"
+                  >
+                    <span className="inline-flex h-11 shrink-0 items-center justify-center gap-1.5 rounded-full border-2 border-amber-500 bg-amber-400 px-3 text-lg font-semibold tabular-nums text-amber-950">
+                      {pending ? <Loader2 className="h-5 w-5 animate-spin" aria-hidden /> : <KeyRound className="h-5 w-5 shrink-0" aria-hidden />}
+                      {apartment.logisticCode}
+                    </span>
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-sm font-medium text-foreground">{apartment.aptCode || "—"}</span>
+                      <span className="block truncate text-sm text-muted-foreground">{apartment.customerName || "—"}</span>
+                    </span>
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        </DialogContent>
+      </Dialog>
+      <Dialog
+        open={alertTaskId !== null && priorAlerts.length > 0}
+        onOpenChange={(open) => {
+          if (!open) setAlertTaskId(null);
+        }}
+      >
+        <DialogContent className="max-w-lg">
+          <DialogHeader>
             <DialogTitle>
-              {priorAlertTone(alertApartment?.priorAlerts) === "lost" ? "Chiave smarrita" : "Chiave non restituita"}
+              {priorHasLost && !priorHasOpen ? "Chiave smarrita" : "Chiave non restituita"}
             </DialogTitle>
             <DialogDescription>
-              Questa chiave risulta ancora aperta da un giorno precedente.
+              {priorHasLost && !priorHasOpen
+                ? "Tocca il codice per segnarla riconsegnata."
+                : "Non è tornata in magazzino. Tocca il codice per riconsegnarla."}
             </DialogDescription>
           </DialogHeader>
           <ul className="space-y-3">
-            {(alertApartment?.priorAlerts ?? []).map((alert) => (
-              <li key={`${alert.kind}-${alert.workDate}-${alert.logisticCode}`} className="rounded-xl border px-4 py-3">
-                <p className={cn("text-sm font-semibold", alert.kind === "lost" ? "text-red-600" : "text-amber-600")}>
-                  {alert.kind === "lost" ? "Smarrita" : "Non restituita"}
-                </p>
-                <p className="mt-1 capitalize">
-                  {format(parseISO(alert.workDate), "EEEE d MMMM yyyy", { locale: it })}
-                </p>
-                <p className="mt-1 text-sm">
-                  {alert.cleanerName || "Cleaner"}
-                  {alert.matricola ? ` · Matricola ${alert.matricola}` : ""}
-                </p>
-                <p className="text-sm text-muted-foreground">{alert.aptCode || "—"}</p>
-                <p className="text-sm text-muted-foreground">{alert.customerName || "—"}</p>
-              </li>
-            ))}
+            {priorAlerts.map((alert) => {
+              const lost = alert.kind === "lost";
+              const pending = priorPending.has(`${alert.workDate}:${alert.taskId}`);
+              return (
+                <li key={`${alert.kind}-${alert.workDate}-${alert.taskId}`}>
+                  <button
+                    type="button"
+                    data-testid="button-return-prior-key"
+                    disabled={pending || viewer}
+                    aria-label={`Riconsegna chiave ${alert.logisticCode} del ${alert.workDate}`}
+                    onClick={() => resolvePriorAlert(alert)}
+                    className={cn(
+                      "flex w-full items-start gap-4 rounded-xl border bg-card px-4 py-3 text-left text-foreground touch-manipulation disabled:opacity-60",
+                      lost ? "border-red-600" : "border-amber-500"
+                    )}
+                  >
+                    <span
+                      className={cn(
+                        "mt-0.5 inline-flex h-11 shrink-0 items-center justify-center gap-1.5 rounded-full border-2 px-3 text-lg font-semibold tabular-nums",
+                        lost
+                          ? "border-red-600 bg-red-600 text-white"
+                          : "border-amber-500 bg-amber-400 text-amber-950"
+                      )}
+                    >
+                      {pending ? (
+                        <Loader2 className="h-5 w-5 animate-spin" aria-hidden />
+                      ) : (
+                        <KeyRound className="h-5 w-5 shrink-0" aria-hidden />
+                      )}
+                      {alert.logisticCode}
+                    </span>
+                    <span className="min-w-0 flex-1 space-y-1">
+                      <span
+                        className={cn(
+                          "block text-base font-semibold capitalize leading-snug",
+                          lost ? "text-red-600 dark:text-red-300" : "text-amber-700 dark:text-amber-300"
+                        )}
+                      >
+                        {format(parseISO(alert.workDate), "EEEE d MMMM yyyy", { locale: it })}
+                      </span>
+                      <span className="block text-sm font-medium leading-snug">{alert.aptCode || "—"}</span>
+                      <span className="block text-sm leading-snug text-muted-foreground">{alert.customerName || "—"}</span>
+                      <span className="block text-sm leading-snug text-muted-foreground">
+                        {alert.cleanerName || "Cleaner"}
+                        {alert.matricola ? ` · Matricola ${alert.matricola}` : ""}
+                      </span>
+                    </span>
+                  </button>
+                </li>
+              );
+            })}
           </ul>
         </DialogContent>
       </Dialog>

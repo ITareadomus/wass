@@ -1920,37 +1920,42 @@ export default function Convocazioni() {
               if (!open) setHeldKeysCleanerId(null);
             }}
           >
-            <DialogContent className="max-w-md">
+            <DialogContent className="max-w-lg">
               <DialogHeader>
                 <DialogTitle>Chiavi non restituite</DialogTitle>
                 <DialogDescription>
                   {(() => {
                     const cleaner = cleaners.find((item) => item.id === heldKeysCleanerId);
-                    const name = cleaner ? `${cleaner.name} ${cleaner.lastname}`.trim() : "Cleaner";
+                    const alias = cleaner?.alias?.trim();
+                    const legal = cleaner ? `${cleaner.name} ${cleaner.lastname}`.trim() : "";
+                    const name = alias || legal || "Cleaner";
                     return `${name} ha ancora queste chiavi.`;
                   })()}
                 </DialogDescription>
               </DialogHeader>
-              <ul className="space-y-2">
+              <ul className="space-y-3">
                 {(heldKeysByCleaner.get(heldKeysCleanerId ?? -1) ?? []).map((key) => (
-                  <li key={`${key.workDate}-${key.taskId}`} className="rounded-xl border px-4 py-3">
-                    <p className="flex items-center gap-2 text-lg font-semibold tabular-nums">
+                  <li
+                    key={`${key.workDate}-${key.taskId}`}
+                    className="flex items-start gap-4 rounded-xl border border-amber-500 bg-card px-4 py-3 text-foreground"
+                  >
+                    <span className="mt-0.5 inline-flex h-11 shrink-0 items-center justify-center gap-1.5 rounded-full border-2 border-amber-500 bg-amber-400 px-3 text-lg font-semibold tabular-nums text-amber-950">
+                      <KeyRound className="h-5 w-5 shrink-0" aria-hidden />
                       {key.logisticCode}
-                      {key.driverKey ? <DriverKeyBadge /> : null}
-                    </p>
-                    <p className="text-sm">{key.aptCode || "—"}</p>
-                    <p className="text-sm text-muted-foreground">{key.customerName || "—"}</p>
-                    <p className="mt-1 text-sm text-muted-foreground">
-                      {/^\d{4}-\d{2}-\d{2}$/.test(key.workDate)
-                        ? `Da ${format(parseISO(key.workDate), "EEEE d MMMM yyyy", { locale: it })}`
-                        : key.workDate}
-                    </p>
-                    {key.internalNote ? (
-                      <div className="mt-2">
-                        <p className="text-sm font-semibold text-amber-600 dark:text-amber-300">Note</p>
-                        <p className="whitespace-pre-wrap text-sm">{key.internalNote}</p>
-                      </div>
-                    ) : null}
+                    </span>
+                    {key.driverKey ? <DriverKeyBadge className="mt-1" /> : null}
+                    <span className="min-w-0 flex-1 space-y-1">
+                      <span className="block text-base font-semibold capitalize leading-snug text-amber-700 dark:text-amber-300">
+                        {/^\d{4}-\d{2}-\d{2}$/.test(key.workDate)
+                          ? format(parseISO(key.workDate), "EEEE d MMMM yyyy", { locale: it })
+                          : key.workDate}
+                      </span>
+                      <span className="block text-sm font-medium leading-snug">{key.aptCode || "—"}</span>
+                      <span className="block text-sm leading-snug text-muted-foreground">{key.customerName || "—"}</span>
+                      {key.internalNote ? (
+                        <span className="block whitespace-pre-wrap text-sm leading-snug text-amber-700 dark:text-amber-300">{key.internalNote}</span>
+                      ) : null}
+                    </span>
                   </li>
                 ))}
               </ul>

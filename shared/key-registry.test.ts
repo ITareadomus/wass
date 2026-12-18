@@ -71,10 +71,10 @@ describe("stato consegna", () => {
 
   it("il triangolo dei giorni successivi è rosso se la chiave è smarrita, altrimenti giallo", () => {
     expect(priorAlertTone([])).toBeNull();
-    expect(priorAlertTone([{ kind: "unreturned", workDate: "2026-09-28", logisticCode: "1", cleanerName: "A", matricola: null, aptCode: null, customerName: null }])).toBe("unreturned");
+    expect(priorAlertTone([{ kind: "unreturned", workDate: "2026-09-28", taskId: 1, logisticCode: "1", cleanerName: "A", matricola: null, aptCode: null, customerName: null }])).toBe("unreturned");
     expect(priorAlertTone([
-      { kind: "unreturned", workDate: "2026-09-28", logisticCode: "1", cleanerName: "A", matricola: null, aptCode: null, customerName: null },
-      { kind: "lost", workDate: "2026-09-20", logisticCode: "1", cleanerName: "A", matricola: null, aptCode: null, customerName: null },
+      { kind: "unreturned", workDate: "2026-09-28", taskId: 1, logisticCode: "1", cleanerName: "A", matricola: null, aptCode: null, customerName: null },
+      { kind: "lost", workDate: "2026-09-20", taskId: 2, logisticCode: "1", cleanerName: "A", matricola: null, aptCode: null, customerName: null },
     ])).toBe("lost");
   });
 });
