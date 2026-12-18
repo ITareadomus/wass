@@ -207,7 +207,16 @@ function MaterialPicker({
       return {
         key: line.packageId != null ? `p-${line.packageId}` : line.materialId != null ? `m-${line.materialId}` : `n-${line.name}`,
         label: line.quantity > 1 ? `${name} × ${line.quantity}` : name,
+        name,
         items: pack?.items ?? null,
+        remove: () => {
+          if (line.packageId != null) {
+            if (pack) setPackageQuantity(pack, 0);
+            else onChange(selected.filter((item) => item.fieldId !== fieldId || item.packageId !== line.packageId));
+            return;
+          }
+          setQuantity(line.materialId, line.name, 0);
+        },
       };
     });
 
@@ -301,6 +310,18 @@ function MaterialPicker({
             >
               {tag.items ? <Package className="h-3 w-3 text-violet-700 dark:text-violet-300" aria-hidden /> : null}
               {tag.label}
+              <button
+                type="button"
+                className="inline-flex h-6 w-5 items-center justify-center text-sm leading-none text-muted-foreground hover:text-foreground"
+                aria-label={`Togli ${tag.name} dalla selezione`}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  event.preventDefault();
+                  tag.remove();
+                }}
+              >
+                ×
+              </button>
             </span>
           );
           return tag.items ? (

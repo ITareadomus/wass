@@ -1130,43 +1130,29 @@ export default function KeyRegistry() {
                 (apartment) => keyHandoverStatus(apartment) === "returned"
               ).length;
               const outKeys = cleaner.apartments.filter(isOutWithCleaner);
-              const heldBefore = [...(cleaner.heldBefore ?? [])].sort((a, b) => a.workDate.localeCompare(b.workDate));
-              const heldSince = heldBefore[0]
-                ? format(parseISO(heldBefore[0].workDate), "d MMMM", { locale: it })
-                : "";
+              const heldBefore = cleaner.heldBefore ?? [];
               const cleanerName = cleanerTitle(cleaner);
               return (
                 <section key={cleaner.cleanerId} className="overflow-hidden rounded-2xl border bg-card shadow-sm">
                   <header className="flex items-center gap-3 border-b px-4 py-3">
                     <h2 className="min-w-0 truncate text-xl font-semibold">{cleanerName}</h2>
                     {outKeys.length > 0 || heldBefore.length > 0 ? (
-                      <>
-                        <button
-                          type="button"
-                          data-testid="button-return-keys"
-                          data-viewer-allow=""
-                          title={heldSince ? `Chiavi in mano dal ${heldSince}` : "Riconsegna chiavi"}
-                          aria-label={
-                            heldSince
-                              ? `Chiavi di ${cleanerName} in mano dal ${heldSince}`
-                              : `Riconsegna le chiavi di ${cleanerName}`
-                          }
-                          onClick={() => setReturnCleanerId(cleaner.cleanerId)}
-                          className={cn(
-                            "inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full border-2 bg-white",
-                            heldBefore.some((alert) => alert.kind === "lost") && outKeys.length === 0
-                              ? "border-red-600 text-red-600"
-                              : "border-amber-500 text-amber-500"
-                          )}
-                        >
-                          <KeyRound className="h-6 w-6" aria-hidden />
-                        </button>
-                        {heldSince ? (
-                          <span className="shrink-0 text-sm font-semibold capitalize text-amber-700 dark:text-amber-300">
-                            dal {heldSince}
-                          </span>
-                        ) : null}
-                      </>
+                      <button
+                        type="button"
+                        data-testid="button-return-keys"
+                        data-viewer-allow=""
+                        title="Riconsegna chiavi"
+                        aria-label={`Riconsegna le chiavi di ${cleanerName}`}
+                        onClick={() => setReturnCleanerId(cleaner.cleanerId)}
+                        className={cn(
+                          "inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full border-2 bg-white",
+                          heldBefore.some((alert) => alert.kind === "lost") && outKeys.length === 0
+                            ? "border-red-600 text-red-600"
+                            : "border-amber-500 text-amber-500"
+                        )}
+                      >
+                        <KeyRound className="h-6 w-6" aria-hidden />
+                      </button>
                     ) : null}
                     <p className="ml-auto shrink-0 text-lg font-medium tabular-nums">
                       Matricola {cleaner.matricola ?? `ID ${cleaner.cleanerId}`}
