@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { useToast } from "@/hooks/use-toast";
+import { copyTextToClipboard, isCopyableTaskValue, showCopiedNotice } from "@/lib/copy-text";
 import { cn } from "@/lib/utils";
 import { PageViewportCentered } from "@/components/page-viewport-centered";
 import { Home, RefreshCw } from "lucide-react";
@@ -81,6 +82,12 @@ export default function UnconfirmedTasks() {
   const [datePickerOpen, setDatePickerOpen] = useState(false);
   const [, navigate] = useLocation();
   const { toast } = useToast();
+  const copyTaskValue = async (raw: string) => {
+    if (!isCopyableTaskValue(raw)) return;
+    const copied = await copyTextToClipboard(raw);
+    if (copied) showCopiedNotice();
+    else toast({ title: "Copia non riuscita", variant: "destructive" });
+  };
   const [selectedDate, setSelectedDate] = useState(() => {
     const urlParams = new URLSearchParams(window.location.search);
     const dateParam = urlParams.get("date");
@@ -646,7 +653,14 @@ export default function UnconfirmedTasks() {
                           <div className="grid w-full grid-cols-[minmax(0,1fr)_minmax(0,1fr)] content-start items-start gap-x-3 gap-y-1.5 md:gap-y-2">
                             <div>
                               <p className="text-sm font-semibold text-muted-foreground">Codice ADAM</p>
-                              <p className="text-sm">{selectedTask.logistic_code}</p>
+                              <button
+                                type="button"
+                                className="cursor-pointer text-left text-sm hover:underline"
+                                title="Clicca per copiare"
+                                onClick={() => void copyTaskValue(selectedTask.logistic_code)}
+                              >
+                                {selectedTask.logistic_code}
+                              </button>
                             </div>
                             <div>
                               <p className="text-sm font-semibold text-muted-foreground">Cliente</p>
@@ -657,7 +671,14 @@ export default function UnconfirmedTasks() {
                           <div className="grid w-full grid-cols-[minmax(0,1fr)_minmax(0,1fr)] content-start items-start gap-x-3 gap-y-1.5 md:gap-y-2">
                             <div>
                               <p className="text-sm font-semibold text-muted-foreground">Indirizzo</p>
-                              <p className="text-sm uppercase">{selectedTask.address || "NON MIGRATO"}</p>
+                              <button
+                                type="button"
+                                className="cursor-pointer text-left text-sm uppercase hover:underline"
+                                title="Clicca per copiare"
+                                onClick={() => void copyTaskValue(String(selectedTask.address ?? "").toUpperCase())}
+                              >
+                                {selectedTask.address || "NON MIGRATO"}
+                              </button>
                             </div>
                             <div>
                               <p className="text-sm font-semibold text-muted-foreground">Durata pulizia</p>

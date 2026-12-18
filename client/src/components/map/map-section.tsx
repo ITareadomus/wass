@@ -5,6 +5,8 @@ import { assignmentScopeFromWindow } from "@shared/assignment-scope";
 import TaskCard from "@/components/drag-drop/task-card";
 import { Badge } from "@/components/ui/badge";
 import { cn } from "@/lib/utils";
+import { copyTextToClipboard, isCopyableTaskValue, showCopiedNotice } from "@/lib/copy-text";
+import { useToast } from "@/hooks/use-toast";
 import {
   getPersonnelHexColor,
   type PersonnelColorScope,
@@ -113,6 +115,13 @@ export default function MapSection({
   const polylinesRef = useRef<any[]>([]);
   const [isMapLoaded, setIsMapLoaded] = useState(false);
   const [selectedTask, setSelectedTask] = useState<Task | null>(null);
+  const { toast } = useToast();
+  const copyTaskValue = async (raw: string) => {
+    if (!isCopyableTaskValue(raw)) return;
+    const copied = await copyTextToClipboard(raw);
+    if (copied) showCopiedNotice();
+    else toast({ title: "Copia non riuscita", variant: "destructive" });
+  };
   const [cleaners, setCleaners] = useState<any[]>([]);
   const [cleanerAliases, setCleanerAliases] = useState<Record<string, { id: number; name: string; lastname: string; alias: string }>>({});
   const [windowCleanerId, setWindowCleanerId] = useState<number | null>(null);
@@ -764,7 +773,15 @@ export default function MapSection({
               </div>
               <div className="space-y-1 text-xs leading-snug">
                 <div>
-                  <span className="font-semibold">Codice ADAM:</span> {selectedTask.name}
+                  <span className="font-semibold">Codice ADAM:</span>{" "}
+                  <button
+                    type="button"
+                    className="cursor-pointer hover:underline"
+                    title="Clicca per copiare"
+                    onClick={() => void copyTaskValue(String(selectedTask.name ?? ""))}
+                  >
+                    {selectedTask.name}
+                  </button>
                 </div>
                 {selectedTask.alias && (
                   <div>
@@ -775,11 +792,26 @@ export default function MapSection({
                   <span className="font-semibold">Cliente:</span> {selectedTask.customer_name || selectedTask.type}
                 </div>
                 <div>
-                  <span className="font-semibold">Indirizzo:</span> {selectedTask.address?.toUpperCase()}
+                  <span className="font-semibold">Indirizzo:</span>{" "}
+                  <button
+                    type="button"
+                    className="cursor-pointer hover:underline"
+                    title="Clicca per copiare"
+                    onClick={() => void copyTaskValue(String(selectedTask.address ?? "").toUpperCase())}
+                  >
+                    {selectedTask.address?.toUpperCase()}
+                  </button>
                 </div>
                 <div>
                   <span className="font-semibold">APT Code:</span>{" "}
-                  {String(selectedTask.apt_code ?? "").trim() || "NON MIGRATO"}
+                  <button
+                    type="button"
+                    className="cursor-pointer hover:underline"
+                    title="Clicca per copiare"
+                    onClick={() => void copyTaskValue(String(selectedTask.apt_code ?? ""))}
+                  >
+                    {String(selectedTask.apt_code ?? "").trim() || "NON MIGRATO"}
+                  </button>
                 </div>
                 <div>
                   <span className="font-semibold">Durata pulizie:</span> {selectedTask.duration.replace(".", ":")} ore

@@ -22,6 +22,11 @@ export function noteChoiceChipClass(label: string): string {
   return "border-purple-600 bg-purple-100 text-purple-900 dark:border-purple-400 dark:bg-purple-950 dark:text-purple-200";
 }
 
+export function noteDeadlineChipClass(choice: string | null | undefined, fallbackChip: string): string {
+  if (choice?.trim()) return noteChoiceChipClass(choice);
+  return fallbackChip;
+}
+
 const CATEGORY_TONE_BY_ID: Record<number, string> = {
   1: "yellow",
   2: "red",

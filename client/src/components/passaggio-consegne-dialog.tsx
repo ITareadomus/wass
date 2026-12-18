@@ -1,13 +1,27 @@
-import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { apiRequest } from "@/lib/queryClient";
 import { addDays, format, startOfDay } from "date-fns";
 import { it } from "date-fns/locale";
-import { CalendarIcon, ChevronLeft, ChevronRight, ClipboardList, FileText, Loader2, Package, Pencil, Plus, Trash2, X } from "lucide-react";
+import { CalendarIcon, ChevronLeft, ChevronRight, ClipboardList, Eraser, FileText, Loader2, Package, Pencil, Pin, PinOff, Plus, Trash2, X } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
 import { usePassaggioConsegneEnabled } from "@/lib/passaggio-consegne-enabled";
 import { noteOperativeOpenDate, useNoteOperativeOpenToken } from "@/lib/note-operative-open";
+import {
+  NOTE_OPERATIVE_DOCK_MAX_PX,
+  NOTE_OPERATIVE_DOCK_MIN_PX,
+  readNoteOperativeDockWidth,
+  registerNoteOperativeDockHost,
+  setNoteOperativeLayout,
+  setNoteOperativeOpen,
+  useNoteOperativeDockHost,
+  useNoteOperativeDockVisible,
+  useNoteOperativeLayout,
+  useNoteOperativeOpen,
+  useNoteOperativeWideEnough,
+  writeNoteOperativeDockWidth,
+} from "@/lib/note-operative-layout";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -32,7 +46,7 @@ import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Textarea } from "@/components/ui/textarea";
-import { noteCategoryTone, noteChoiceChipClass, noteChoiceShowsBilling, noteIndexChipLabel } from "@/lib/note-operative-tone";
+import { noteCategoryTone, noteChoiceChipClass, noteChoiceShowsBilling, noteDeadlineChipClass, noteIndexChipLabel } from "@/lib/note-operative-tone";
 import { cn } from "@/lib/utils";
 
 type CatalogMaterial = { id: number; name: string; deletable?: boolean };
@@ -791,13 +805,13 @@ export function PassaggioConsegneButton({ workDate }: { workDate: Date }) {
   const queryClient = useQueryClient();
   const openToken = useNoteOperativeOpenToken();
   const seenToken = useRef(0);
-  const [open, setOpen] = useState(false);
+  const open = useNoteOperativeOpen();
   const dateKey = format(workDate, "yyyy-MM-dd");
   useEffect(() => {
     if (!enabled || openToken === 0 || openToken === seenToken.current) return;
     if (noteOperativeOpenDate() !== dateKey) return;
     seenToken.current = openToken;
-    setOpen(true);
+    setNoteOperativeOpen(true);
   }, [enabled, openToken, dateKey]);
 
   if (!enabled) return null;
@@ -810,7 +824,7 @@ export function PassaggioConsegneButton({ workDate }: { workDate: Date }) {
         data-viewer-allow=""
         title="Note Operative"
         aria-label="Note Operative"
-        onClick={() => setOpen(true)}
+        onClick={() => setNoteOperativeOpen(true)}
         className="inline-flex h-10 w-10 items-center justify-center rounded-md border-2 border-custom-blue bg-background text-black transition-colors hover:bg-muted dark:text-white"
       >
         <ClipboardList className="h-4 w-4 shrink-0" aria-hidden />
@@ -818,12 +832,71 @@ export function PassaggioConsegneButton({ workDate }: { workDate: Date }) {
       <PassaggioConsegneDialog
         open={open}
         onOpenChange={(next) => {
-          setOpen(next);
+          setNoteOperativeOpen(next);
           if (!next) void queryClient.invalidateQueries({ queryKey: ["/api/handover", "peek", dateKey] });
         }}
         workDate={workDate}
       />
     </>
+  );
+}
+
+export function NoteOperativeDockSlot({ alignTop = false }: { alignTop?: boolean }) {
+  const visible = useNoteOperativeDockVisible();
+  const [width, setWidth] = useState(readNoteOperativeDockWidth);
+  const hostRef = useRef<HTMLDivElement | null>(null);
+
+  useLayoutEffect(() => {
+    registerNoteOperativeDockHost(visible ? hostRef.current : null);
+    return () => registerNoteOperativeDockHost(null);
+  }, [visible]);
+
+  if (!visible) return null;
+
+  const resize = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    const startX = event.clientX;
+    const startWidth = width;
+    const onMove = (moveEvent: PointerEvent) => {
+      const next = Math.min(
+        NOTE_OPERATIVE_DOCK_MAX_PX,
+        Math.max(NOTE_OPERATIVE_DOCK_MIN_PX, startWidth - (moveEvent.clientX - startX)),
+      );
+      setWidth(next);
+    };
+    const onUp = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      setWidth((current) => {
+        writeNoteOperativeDockWidth(current);
+        return current;
+      });
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+  };
+
+  return (
+    <aside
+      className={cn(
+        "sticky top-0 flex shrink-0 flex-col self-start print:!hidden",
+        alignTop && "mt-[17px]",
+      )}
+      style={{ width }}
+    >
+      <div className="relative h-[calc(100vh-1rem)] shrink-0">
+        <div
+          className="absolute inset-y-0 -left-2 z-30 flex w-4 cursor-ew-resize items-center justify-center"
+          title="Trascina per ridimensionare le note"
+          aria-label="Ridimensiona le note operative"
+          onPointerDown={resize}
+        >
+          <span className="h-10 w-1 rounded-full bg-custom-blue/70" />
+        </div>
+        <div ref={hostRef} className="h-full min-h-0" />
+      </div>
+    </aside>
   );
 }
 
@@ -923,6 +996,23 @@ function ReadSheet({ doc }: { doc: HandoverDoc }) {
     })),
   ).filter((section) => section.entries.length > 0 || isGeneralNotes(section.category.name));
 
+  const indexRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const row = indexRef.current;
+    if (!row) return;
+    const onWheel = (event: WheelEvent) => {
+      if (row.scrollWidth <= row.clientWidth) return;
+      const delta = Math.abs(event.deltaX) > Math.abs(event.deltaY) ? event.deltaX : event.deltaY;
+      if (delta === 0) return;
+      const max = row.scrollWidth - row.clientWidth;
+      if ((delta < 0 && row.scrollLeft <= 0) || (delta > 0 && row.scrollLeft >= max - 1)) return;
+      event.preventDefault();
+      row.scrollLeft += delta;
+    };
+    row.addEventListener("wheel", onWheel, { passive: false });
+    return () => row.removeEventListener("wheel", onWheel);
+  }, [sections.length]);
+
   if (sections.length === 0) {
     return (
       <div className="mt-4 rounded-2xl border border-dashed border-border/80 bg-card px-6 py-14 text-center">
@@ -935,13 +1025,13 @@ function ReadSheet({ doc }: { doc: HandoverDoc }) {
   return (
     <div className="space-y-4">
       <nav className="sticky top-0 z-10 -mx-5 border-b border-border/70 bg-background/95 px-5 py-2 backdrop-blur">
-        <div className="flex flex-wrap gap-1.5">
+        <div ref={indexRef} className="scrollbar-hide flex gap-1.5 overflow-x-auto">
           {sections.map(({ category }) => (
             <button
               key={category.id}
               type="button"
               className={cn(
-                "rounded-full border px-2.5 py-1 text-xs font-semibold hover:opacity-80",
+                "shrink-0 whitespace-nowrap rounded-full border px-2.5 py-1 text-xs font-semibold hover:opacity-80",
                 noteCategoryTone(category.id, category.dayOnly).chip,
               )}
               onClick={() => document.getElementById(`handover-cat-${category.id}`)?.scrollIntoView({ behavior: "smooth", block: "start" })}
@@ -995,7 +1085,16 @@ function ReadSheet({ doc }: { doc: HandoverDoc }) {
                       {bits.choice}
                     </span>
                   ) : null}
-                  {deadline ? <span className="text-sm text-foreground">{deadline}</span> : null}
+                  {deadline ? (
+                    <span
+                      className={cn(
+                        "inline-flex items-center rounded border px-2 py-0.5 text-xs font-semibold",
+                        noteDeadlineChipClass(bits.choice, noteCategoryTone(category.id, category.dayOnly).chip),
+                      )}
+                    >
+                      {deadline}
+                    </span>
+                  ) : null}
                   {bits.billing ? (
                     <span
                       className={cn(
@@ -1353,6 +1452,11 @@ function PassaggioConsegneDialog({
   const [status, setStatus] = useState<"saving" | "saved" | "error" | null>(null);
   const [reloadToken, setReloadToken] = useState(0);
   const preferEdit = useRef(false);
+  const layout = useNoteOperativeLayout();
+  const wideEnough = useNoteOperativeWideEnough();
+  const dockHost = useNoteOperativeDockHost();
+  const wantsDock = open && layout === "docked" && wideEnough;
+  const docked = wantsDock && dockHost != null;
   const key = dateKey(date);
   const keyRef = useRef(key);
   keyRef.current = key;
@@ -1756,14 +1860,8 @@ function PassaggioConsegneDialog({
     }
   };
 
-  return (
+  const sheet = (
     <>
-      <Dialog open={open} onOpenChange={(next) => (next ? onOpenChange(true) : requestLeave({ kind: "close" }))}>
-        <DialogContent
-          ref={setDialogNode}
-          data-viewer-allow=""
-          className="!flex max-h-[92vh] w-[min(980px,calc(100vw-1.5rem))] !max-w-[min(980px,calc(100vw-1.5rem))] flex-col !gap-0 overflow-hidden !p-0"
-        >
           <DialogHeader className="space-y-4 border-b bg-card px-5 py-4 text-left">
             <div className="flex items-start justify-between gap-3">
               <div className="flex min-w-0 items-start gap-3">
@@ -1771,24 +1869,46 @@ function PassaggioConsegneDialog({
                   <ClipboardList className="h-4 w-4" aria-hidden />
                 </span>
                 <div className="min-w-0">
-                  <DialogTitle className="text-lg font-semibold">Note Operative</DialogTitle>
-                  <DialogDescription className="mt-1">
-                    Per il {format(date, "EEEE d MMMM yyyy", { locale: it })}.
-                    {statusLabel ? <span className="ml-2">{statusLabel}</span> : null}
-                  </DialogDescription>
+                  {docked ? (
+                    <h2 className="text-lg font-semibold">Note Operative</h2>
+                  ) : (
+                    <DialogTitle className="text-lg font-semibold">Note Operative</DialogTitle>
+                  )}
+                  {statusLabel ? (
+                    docked ? (
+                      <p className="mt-1 text-sm text-muted-foreground">{statusLabel}</p>
+                    ) : (
+                      <DialogDescription className="mt-1">{statusLabel}</DialogDescription>
+                    )
+                  ) : docked ? null : (
+                    <DialogDescription className="sr-only">Note operative</DialogDescription>
+                  )}
                 </div>
               </div>
-              <Button type="button" variant="ghost" size="icon" className="shrink-0" aria-label="Chiudi" onClick={() => requestLeave({ kind: "close" })}>
-                <X className="h-4 w-4" />
-              </Button>
+              <div className="flex shrink-0 items-center gap-1">
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  data-viewer-allow=""
+                  aria-label={docked ? "Torna alle note fluttuanti" : "Fissa le note a destra"}
+                  title={docked ? "Torna alle note fluttuanti" : "Fissa le note a destra"}
+                  onClick={() => setNoteOperativeLayout(docked ? "floating" : "docked")}
+                >
+                  {docked ? <PinOff className="h-4 w-4" /> : <Pin className="h-4 w-4" />}
+                </Button>
+                <Button type="button" variant="ghost" size="icon" aria-label="Chiudi" onClick={() => requestLeave({ kind: "close" })}>
+                  <X className="h-4 w-4" />
+                </Button>
+              </div>
             </div>
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="flex flex-col gap-2">
               <div className="flex items-center gap-1">
                 <Button
                   type="button"
                   variant="outline"
                   size="icon"
-                  className="h-8 w-8 border-custom-blue"
+                  className="h-8 w-8 shrink-0 border-custom-blue"
                   aria-label="Giorno precedente"
                   onClick={() => requestLeave({ kind: "date", date: startOfDay(addDays(date, -1)) })}
                 >
@@ -1796,7 +1916,7 @@ function PassaggioConsegneDialog({
                 </Button>
                 <Popover open={calendarOpen} onOpenChange={setCalendarOpen}>
                   <PopoverTrigger asChild>
-                    <Button type="button" variant="outline" size="sm" className="border-custom-blue">
+                    <Button type="button" variant="outline" size="sm" className="h-8 border-custom-blue">
                       <CalendarIcon className="mr-2 h-4 w-4" />
                       {format(date, "dd/MM/yyyy")}
                     </Button>
@@ -1819,52 +1939,69 @@ function PassaggioConsegneDialog({
                   type="button"
                   variant="outline"
                   size="icon"
-                  className="h-8 w-8 border-custom-blue"
+                  className="h-8 w-8 shrink-0 border-custom-blue"
                   aria-label="Giorno successivo"
                   onClick={() => requestLeave({ kind: "date", date: startOfDay(addDays(date, 1)) })}
                 >
                   <ChevronRight className="h-4 w-4" />
                 </Button>
               </div>
-              <div className="ml-auto flex shrink-0 items-center gap-2">
-              {mode === "read" && !dayIsEmpty ? (
-                <Button
-                  type="button"
-                  size="icon"
-                  variant="outline"
-                  className="h-8 w-8"
-                  aria-label="Modifica"
-                  title="Modifica"
-                  onClick={() => setMode("edit")}
-                >
-                  <Pencil className="h-4 w-4" />
-                </Button>
-              ) : mode === "edit" ? (
-                <Button type="button" size="icon" variant="outline" className="h-8 w-8" aria-label="Vedi foglio" title="Vedi foglio" onClick={() => requestLeave({ kind: "read" })}>
-                  <FileText className="h-4 w-4" />
-                </Button>
+              {!dayIsEmpty || mode === "edit" ? (
+                <div className={cn("flex items-center gap-2", docked ? "flex-nowrap" : "flex-wrap")}>
+                  {mode === "read" && !dayIsEmpty ? (
+                    <Button
+                      type="button"
+                      size="icon"
+                      variant="outline"
+                      className="h-8 w-8 border-2 border-green-600 bg-background text-green-600 hover:border-green-600 hover:bg-background hover:text-green-600"
+                      aria-label="Modifica"
+                      title="Modifica"
+                      onClick={() => setMode("edit")}
+                    >
+                      <Pencil className="h-4 w-4" />
+                    </Button>
+                  ) : mode === "edit" ? (
+                    <Button type="button" size="icon" variant="outline" className="h-8 w-8 border-2 border-green-600 bg-background text-green-600 hover:border-green-600 hover:bg-background hover:text-green-600" aria-label="Vedi foglio" title="Vedi foglio" onClick={() => requestLeave({ kind: "read" })}>
+                      <FileText className="h-4 w-4" />
+                    </Button>
+                  ) : null}
+                  {dayIsEmpty ? null : (
+                    <Button
+                      type="button"
+                      size="sm"
+                      className="h-8"
+                      onClick={() => requestLeave({ kind: "tomorrow" })}
+                    >
+                      Prepara per domani
+                    </Button>
+                  )}
+                  {mode === "edit" ? (
+                    docked ? (
+                      <Button
+                        type="button"
+                        size="icon"
+                        variant="outline"
+                        className="h-8 w-8 border-2 border-red-600 bg-background text-red-600 hover:border-red-600 hover:bg-background hover:text-red-600"
+                        aria-label="Azzera"
+                        title="Azzera"
+                        onClick={() => setConfirmReset(true)}
+                      >
+                        <Eraser className="h-4 w-4" />
+                      </Button>
+                    ) : (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        className="h-8 border-2 border-red-600 bg-background text-red-600 hover:border-red-600 hover:bg-background hover:text-red-600"
+                        onClick={() => setConfirmReset(true)}
+                      >
+                        Azzera
+                      </Button>
+                    )
+                  ) : null}
+                </div>
               ) : null}
-              {dayIsEmpty ? null : (
-                <Button
-                  type="button"
-                  size="sm"
-                  onClick={() => requestLeave({ kind: "tomorrow" })}
-                >
-                  Prepara per domani
-                </Button>
-              )}
-              {mode === "edit" ? (
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  className="border-2 border-red-600 bg-background text-red-600 hover:border-red-600 hover:bg-background hover:text-red-600"
-                  onClick={() => setConfirmReset(true)}
-                >
-                  Azzera
-                </Button>
-              ) : null}
-              </div>
             </div>
           </DialogHeader>
 
@@ -2011,8 +2148,35 @@ function PassaggioConsegneDialog({
               </div>
             </ActiveStructuresContext.Provider>
           </ListHostContext.Provider>
-        </DialogContent>
-      </Dialog>
+    </>
+  );
+
+  return (
+    <>
+      {wantsDock ? (
+        dockHost ? (
+          createPortal(
+            <div
+              ref={setDialogNode}
+              data-viewer-allow=""
+              className="flex h-full min-h-0 flex-col overflow-hidden rounded-lg border-2 border-custom-blue bg-background"
+            >
+              {sheet}
+            </div>,
+            dockHost,
+          )
+        ) : null
+      ) : (
+        <Dialog open={open} onOpenChange={(next) => (next ? onOpenChange(true) : requestLeave({ kind: "close" }))}>
+          <DialogContent
+            ref={setDialogNode}
+            data-viewer-allow=""
+            className="!flex max-h-[92vh] w-[min(980px,calc(100vw-1.5rem))] !max-w-[min(980px,calc(100vw-1.5rem))] flex-col !gap-0 overflow-hidden !p-0"
+          >
+            {sheet}
+          </DialogContent>
+        </Dialog>
+      )}
       <AlertDialog open={confirmReset} onOpenChange={setConfirmReset}>
         <AlertDialogContent data-viewer-allow="">
           <AlertDialogHeader>

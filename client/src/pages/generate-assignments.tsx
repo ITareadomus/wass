@@ -18,7 +18,8 @@ import { useState, useEffect, useRef, useCallback, createContext, useContext, us
 const DEBUG = false;
 const dlog = (...args: any[]) => DEBUG && console.log(...args);
 import { HousekeepingLogisticsSwitch } from "@/components/housekeeping-logistics-switch";
-import { PassaggioConsegneButton } from "@/components/passaggio-consegne-dialog";
+import { NoteOperativeDockSlot, PassaggioConsegneButton } from "@/components/passaggio-consegne-dialog";
+import { useNoteOperativeDockVisible } from "@/lib/note-operative-layout";
 import {
   ensureProgramPollClock,
   flushProgramPollTick,
@@ -600,6 +601,7 @@ export default function GenerateAssignments() {
   const [dockedMapWidth, setDockedMapWidth] = useState(readDockedMapWidth);
   const isWideEnoughForDockedMap = useMinWidth(HOUSEKEEPING_DOCKED_MAP_MIN_WIDTH);
   const useDockedMap = mapLayout === "docked" && isWideEnoughForDockedMap;
+  const notesDockVisible = useNoteOperativeDockVisible();
   const timelineMapPanel = useTimelineFloatingPanel("right", getDefaultTimelineMapPanel);
   const timelineStatsPanel = useTimelineFloatingPanel("right", getDefaultTimelineStatsPanel);
 
@@ -3296,7 +3298,7 @@ export default function GenerateAssignments() {
               );
             })()}
 
-          <div className={cn("mt-0 flex items-start gap-3", useDockedMap && timelineMapPanel.isOpen && "print:block")}>
+          <div className={cn("mt-0 flex items-start gap-3", ((useDockedMap && timelineMapPanel.isOpen) || notesDockVisible) && "print:block")}>
             <div className="relative z-20 min-w-0 flex-1">
               {!showContainers && (
                 <div className="mt-[17px] flex justify-end">
@@ -3435,6 +3437,7 @@ export default function GenerateAssignments() {
                 )}
               </div>
             </div>
+            <NoteOperativeDockSlot alignTop={!showContainers} />
             {useDockedMap && timelineMapPanel.isOpen && (
               <aside
                 className={cn(

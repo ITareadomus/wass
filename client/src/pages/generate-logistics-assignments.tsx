@@ -29,7 +29,8 @@ import {
   writeLogisticsAdamSyncHistory,
 } from "@/lib/logistics-adam-sync-history";
 import { ensureProgramPollClock, flushProgramPollTick } from "@/lib/program-poll-clock";
-import { PassaggioConsegneButton } from "@/components/passaggio-consegne-dialog";
+import { NoteOperativeDockSlot, PassaggioConsegneButton } from "@/components/passaggio-consegne-dialog";
+import { useNoteOperativeDockVisible } from "@/lib/note-operative-layout";
 import {
   CalendarIcon,
   KeyRound,
@@ -570,6 +571,7 @@ export default function GenerateLogisticsAssignments() {
   const [dockedMapWidth, setDockedMapWidth] = useState(readDockedMapWidth);
   const isWideEnoughForDockedMap = useMinWidth(LOGISTICS_DOCKED_MAP_MIN_WIDTH);
   const useDockedMap = mapLayout === "docked" && isWideEnoughForDockedMap;
+  const notesDockVisible = useNoteOperativeDockVisible();
   const timelineMapPanel = useTimelineFloatingPanel("right", getDefaultTimelineMapPanel);
   const timelineStatsPanel = useTimelineFloatingPanel("right", getDefaultTimelineStatsPanel);
 
@@ -2247,7 +2249,7 @@ export default function GenerateLogisticsAssignments() {
               </div>
           )}
 
-          <div className={cn("mt-0 flex items-start gap-3", useDockedMap && timelineMapPanel.isOpen && "print:block")}>
+          <div className={cn("mt-0 flex items-start gap-3", ((useDockedMap && timelineMapPanel.isOpen) || notesDockVisible) && "print:block")}>
             <div className="relative z-20 min-w-0 flex-1">
               {!showContainers && (
                 <div className="mt-[17px] flex justify-end">
@@ -2369,6 +2371,7 @@ export default function GenerateLogisticsAssignments() {
                 )}
               </div>
             </div>
+            <NoteOperativeDockSlot alignTop={!showContainers} />
             {useDockedMap && timelineMapPanel.isOpen && (
               <aside
                 className={cn(

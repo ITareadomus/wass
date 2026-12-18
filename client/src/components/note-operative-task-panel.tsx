@@ -1,6 +1,6 @@
 import { ClipboardList } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { noteCategoryTone, noteChoiceChipClass } from "@/lib/note-operative-tone";
+import { noteCategoryTone, noteChoiceChipClass, noteDeadlineChipClass } from "@/lib/note-operative-tone";
 import type { NoteOperativeHit } from "@/lib/note-operative-matches";
 import { cn } from "@/lib/utils";
 
@@ -54,7 +54,16 @@ export function NoteOperativeTaskPanel({
                               {entry.choice}
                             </span>
                           ) : null}
-                          {clock ? <span className="text-sm text-foreground">entro le {clock}</span> : null}
+                          {clock ? (
+                            <span
+                              className={cn(
+                                "inline-flex items-center rounded border px-2 py-0.5 text-xs font-semibold",
+                                noteDeadlineChipClass(entry.choice, tone.chip),
+                              )}
+                            >
+                              entro le {clock}
+                            </span>
+                          ) : null}
                           {entry.billing ? (
                             <span
                               className={cn(

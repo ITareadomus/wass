@@ -116,6 +116,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { HelpCircle, ChevronLeft, ChevronRight, Save, Pencil, Calendar as CalendarIcon, Lock, LockOpen, Users, UserPlus, Trash2, RefreshCw, Truck, Building2, User, ClipboardList } from "lucide-react";
 import { CleanerSelectorDialog } from "@/components/dialogs/cleaner-selector-dialog";
 import { cn } from "@/lib/utils";
+import { copyTextToClipboard, isCopyableTaskValue, showCopiedNotice } from "@/lib/copy-text";
 import { useToast } from "@/hooks/use-toast";
 import { isContinuazioneStraordinariaTask, isTaskLocked } from "@/lib/taskValidation";
 import { useTaskTriade } from "@/lib/task-triade";
@@ -752,6 +753,9 @@ export default function TaskCard({
   const displayInputClass =
   "h-9 border-transparent bg-transparent shadow-none focus-visible:ring-0 px-0 pointer-events-none select-none";
 
+  const copyableInputClass =
+    "h-9 border-transparent bg-transparent shadow-none focus-visible:ring-0 px-0 pointer-events-auto cursor-pointer select-none";
+
 const displayClickableInputClass =
   "h-9 border-transparent bg-transparent shadow-none focus-visible:ring-0 focus-visible:ring-offset-0 focus-visible:outline-none focus:border-transparent px-0";
 
@@ -1040,6 +1044,12 @@ const valueFieldClass = (editable: boolean, manual: boolean) =>
   // Dialog completo in tutte le pagine non-office (timeline + containers).
   const isTimelineDetailsDialog = !isOfficeScope;
   const { toast } = useToast();
+  const copyDialogValue = async (raw: string) => {
+    if (!isCopyableTaskValue(raw)) return;
+    const copied = await copyTextToClipboard(raw);
+    if (copied) showCopiedNotice();
+    else toast({ title: "Copia non riuscita", variant: "destructive" });
+  };
   const noteQueryClient = useQueryClient();
   const [noteMenu, setNoteMenu] = useState<{ x: number; y: number } | null>(null);
   const [noteMenuBusy, setNoteMenuBusy] = useState(false);
@@ -3533,9 +3543,14 @@ const valueFieldClass = (editable: boolean, manual: boolean) =>
                 <Input
                   value={String(displayTask.name ?? "")}
                   readOnly
-                  className={displayInputClass}
+                  className={copyableInputClass}
                   tabIndex={-1}
+                  title="Clicca per copiare"
                   onFocus={(e) => e.currentTarget.blur()}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    void copyDialogValue(String(displayTask.name ?? ""));
+                  }}
                 />
               </div>
               <div>
@@ -3558,9 +3573,14 @@ const valueFieldClass = (editable: boolean, manual: boolean) =>
                 <Input
                   value={String(displayTask.address?.toUpperCase() ?? "NON MIGRATO")}
                   readOnly
-                  className={displayInputClass}
+                  className={copyableInputClass}
                   tabIndex={-1}
+                  title="Clicca per copiare"
                   onFocus={(e) => e.currentTarget.blur()}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    void copyDialogValue(String(displayTask.address?.toUpperCase() ?? ""));
+                  }}
                 />
               </div>
               <div>
@@ -3568,9 +3588,14 @@ const valueFieldClass = (editable: boolean, manual: boolean) =>
                 <Input
                   value={String((displayTask as any).apt_code ?? "").trim() || "NON MIGRATO"}
                   readOnly
-                  className={displayInputClass}
+                  className={copyableInputClass}
                   tabIndex={-1}
+                  title="Clicca per copiare"
                   onFocus={(e) => e.currentTarget.blur()}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    void copyDialogValue(String((displayTask as any).apt_code ?? ""));
+                  }}
                 />
               </div>
             </div>
@@ -4045,7 +4070,8 @@ const valueFieldClass = (editable: boolean, manual: boolean) =>
                       }
                     }}
                     onContextMenu={(event) => {
-                      if (!noteOperativeOn || isReadOnly || isDragging || !noteCode) return;
+                      // La giornata operativa iniziata blocca i movimenti, non l'inserimento rapido nelle note.
+                      if (!noteOperativeOn || isDragging || !noteCode) return;
                       event.preventDefault();
                       event.stopPropagation();
                       setNoteMenu({ x: event.clientX, y: event.clientY });
