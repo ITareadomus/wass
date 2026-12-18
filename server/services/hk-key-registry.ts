@@ -8,7 +8,6 @@ import {
   hasClassicKey,
   isLostKeyListed,
   isLostKeyVisible,
-  unreturnedKeysOnDay,
   keyHandoverStatus,
   keyRegistryExceptionClientIds,
   logisticCodeKeys,
@@ -809,39 +808,7 @@ export async function loadLostKeys(now = new Date()): Promise<LostKeysPayload> {
 }
 
 export async function loadUnreturnedKeys(now = new Date()): Promise<LostKeysPayload> {
-  const payload = await loadOutstandingKeys("unreturned", now);
-  const byDate = new Map<string, LostKeyRow[]>();
-  for (const key of payload.keys) {
-    const rows = byDate.get(key.workDate) ?? [];
-    rows.push(key);
-    byDate.set(key.workDate, rows);
-  }
-  const keys: LostKeyRow[] = [];
-  for (const [workDate, rows] of byDate) {
-    let taskIds: Set<number> | null = null;
-    try {
-      const timeline = await loadTimeline(workDate, "housekeeping");
-      const found = timeline ? timelineTaskIds(timeline) : null;
-      taskIds = found && found.size > 0 ? found : null;
-    } catch (error: any) {
-      console.warn(`⚠️ Registro chiavi: giornata ${workDate} non letta:`, error?.message || error);
-      taskIds = null;
-    }
-    keys.push(...unreturnedKeysOnDay(rows, taskIds));
-  }
-  keys.sort((a, b) => a.workDate.localeCompare(b.workDate) || a.cleanerName.localeCompare(b.cleanerName, "it"));
-  return { ...payload, keys };
-}
-
-function timelineTaskIds(timeline: any): Set<number> {
-  const taskIds = new Set<number>();
-  for (const entry of timeline?.cleaners_assignments ?? []) {
-    for (const task of entry?.tasks ?? []) {
-      const taskId = Number(task?.task_id ?? task?.id);
-      if (Number.isInteger(taskId) && taskId > 0) taskIds.add(taskId);
-    }
-  }
-  return taskIds;
+  return loadOutstandingKeys("unreturned", now);
 }
 
 async function loadOutstandingKeys(
