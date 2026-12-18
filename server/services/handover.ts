@@ -915,7 +915,7 @@ function readPackageDraft(name: unknown, rawItems: unknown): { label: string; it
   const label = typeof name === "string" ? name.trim() : "";
   if (!label) throw new HandoverError(400, "Scrivi il nome del pacchetto");
   if (label.length > 255) throw new HandoverError(400, "Nome troppo lungo");
-  if (!Array.isArray(rawItems) || rawItems.length === 0) throw new HandoverError(400, "Scegli almeno un materiale");
+  if (!Array.isArray(rawItems)) throw new HandoverError(400, "Materiali non validi");
   if (rawItems.length > MAX_MATERIALS) throw new HandoverError(400, "Troppi materiali");
   const items: { materialId: number; quantity: number }[] = [];
   const seen = new Set<number>();
@@ -926,11 +926,11 @@ function readPackageDraft(name: unknown, rawItems: unknown): { label: string; it
     seen.add(materialId);
     items.push({ materialId, quantity: parseQuantity(line.quantity) });
   }
-  if (items.length === 0) throw new HandoverError(400, "Scegli almeno un materiale");
   return { label, items };
 }
 
 async function materialNames(conn: mysql.Connection, items: { materialId: number }[]): Promise<Map<number, string>> {
+  if (items.length === 0) return new Map();
   const [materials] = await conn.query<RowDataPacket[]>(
     `SELECT id, name FROM app_handover_material WHERE deleted_at IS NULL AND id IN (${items.map(() => "?").join(",")})`,
     items.map((item) => item.materialId),

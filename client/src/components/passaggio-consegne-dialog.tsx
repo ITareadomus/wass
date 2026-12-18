@@ -269,7 +269,7 @@ function MaterialPicker({
 
   const submitPackage = async () => {
     const name = packageName.trim();
-    if (!name || packageItems.length === 0) return;
+    if (!name) return;
     setSavingPackage(true);
     try {
       if (editingId != null) {
@@ -408,7 +408,7 @@ function MaterialPicker({
                   <Button type="button" variant="outline" onClick={resetPackageForm}>
                     Annulla
                   </Button>
-                  <Button type="button" disabled={savingPackage || !packageName.trim() || packageItems.length === 0} onClick={() => void submitPackage()}>
+                  <Button type="button" disabled={savingPackage || !packageName.trim()} onClick={() => void submitPackage()}>
                     {editingId != null ? "Salva" : "Crea"}
                   </Button>
                 </div>
