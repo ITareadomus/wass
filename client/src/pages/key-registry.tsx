@@ -56,6 +56,7 @@ type CleanerRow = {
   alias?: string | null;
   matricola: string | null;
   apartments: Apartment[];
+  heldBefore?: KeyPriorAlert[];
 };
 
 type RegistryPayload = {
@@ -476,6 +477,7 @@ export default function KeyRegistry() {
   const [search, setSearch] = useState("");
   const [physicalOnly, setPhysicalOnly] = useState(false);
   const [sortOrder, setSortOrder] = useState<KeyRegistryOrder>("matricola");
+  const [statusFilter, setStatusFilter] = useState<KeyHandoverStatus | "bags" | null>(null);
   const queryKey = useMemo(() => [`/api/key-registry?date=${date}`] as const, [date]);
 
   const registryQuery = useQuery<RegistryPayload>({
@@ -488,6 +490,7 @@ export default function KeyRegistry() {
   const changeDate = (next: string) => {
     if (!isWorkDate(next) || next === date) return;
     localStorage.setItem("selected_work_date", next);
+    setStatusFilter(null);
     const url = `/keys?date=${next}`;
     window.history.replaceState({}, "", url);
     setDate(next);
@@ -714,6 +717,9 @@ export default function KeyRegistry() {
         ...previous,
         cleaners: previous.cleaners.map((cleaner) => ({
           ...cleaner,
+          heldBefore: (cleaner.heldBefore ?? []).filter(
+            (entry) => !(entry.workDate === alert.workDate && entry.taskId === alert.taskId)
+          ),
           apartments: cleaner.apartments.map((item) => ({
             ...item,
             priorAlerts: (item.priorAlerts ?? []).filter(
@@ -781,6 +787,7 @@ export default function KeyRegistry() {
   const payload = registryQuery.data;
   const returnCleaner = (payload?.cleaners ?? []).find((cleaner) => cleaner.cleanerId === returnCleanerId) ?? null;
   const returnKeys = returnCleaner?.apartments.filter(isOutWithCleaner) ?? [];
+  const heldBeforeKeys = [...(returnCleaner?.heldBefore ?? [])].sort((a, b) => a.workDate.localeCompare(b.workDate));
   const alertApartment =
     (payload?.cleaners ?? [])
       .flatMap((cleaner) => cleaner.apartments)
@@ -815,7 +822,13 @@ export default function KeyRegistry() {
     const cleaners = searchQuery
       ? roster
           .map((cleaner) => {
-            const cleanerText = [cleaner.alias, cleaner.name, cleaner.lastname, cleaner.matricola]
+            const cleanerText = [
+              cleaner.alias,
+              cleaner.name,
+              cleaner.lastname,
+              cleaner.matricola,
+              ...(cleaner.heldBefore ?? []).map((alert) => alert.logisticCode),
+            ]
               .filter(Boolean)
               .join(" ")
               .toLowerCase();
@@ -829,10 +842,26 @@ export default function KeyRegistry() {
             );
             return { ...cleaner, apartments };
           })
-          .filter((cleaner) => cleaner.apartments.length > 0)
+          .filter((cleaner) => cleaner.apartments.length > 0 || (cleaner.heldBefore?.length ?? 0) > 0)
       : roster;
-    return sortKeyRegistryCleaners(cleaners, sortOrder);
-  }, [roster, searchQuery, sortOrder]);
+    const filtered = statusFilter
+      ? cleaners
+          .map((cleaner) => ({
+            ...cleaner,
+            apartments: cleaner.apartments.filter((apartment) => {
+              if (statusFilter === "bags") return bagCheckApplies(apartment) && !apartment.bagReady;
+              if (apartment.physicalKey === false || apartment.keyStatesLocked || apartment.lost) return false;
+              return keyHandoverStatus(apartment) === statusFilter;
+            }),
+          }))
+          .filter(
+            (cleaner) =>
+              cleaner.apartments.length > 0 ||
+              (statusFilter === "with_cleaner" && (cleaner.heldBefore?.length ?? 0) > 0)
+          )
+      : cleaners;
+    return sortKeyRegistryCleaners(filtered, sortOrder);
+  }, [roster, searchQuery, sortOrder, statusFilter]);
 
   return (
     <div className="min-h-[calc(100dvh-3.5rem)] bg-background text-foreground md:min-h-[calc(100dvh-3.75rem)]">
@@ -977,31 +1006,86 @@ export default function KeyRegistry() {
 
           {payload && (
             <div className="grid grid-cols-5 gap-2 text-center">
-              <div className="rounded-xl border-2 border-slate-300 bg-slate-100 px-1 py-3 dark:border-slate-600 dark:bg-slate-800">
+              <button
+                type="button"
+                data-testid="filter-warehouse"
+                data-viewer-allow=""
+                aria-pressed={statusFilter === "warehouse"}
+                title="Solo chiavi in magazzino"
+                onClick={() => setStatusFilter((current) => (current === "warehouse" ? null : "warehouse"))}
+                className={cn(
+                  "rounded-xl border-2 border-slate-300 bg-slate-100 px-1 py-3 dark:border-slate-600 dark:bg-slate-800",
+                  statusFilter === "warehouse" && "ring-2 ring-slate-900 ring-offset-2 dark:ring-white"
+                )}
+              >
                 <p className="text-2xl font-semibold tabular-nums text-slate-800 dark:text-slate-100">
                   {displayTotals.warehouse}
                 </p>
                 <p className="text-xs font-medium text-slate-700 dark:text-slate-200">In magazzino</p>
-              </div>
-              <div className="rounded-xl border-2 border-sky-600 bg-sky-400 px-1 py-3">
+              </button>
+              <button
+                type="button"
+                data-testid="filter-prepared"
+                data-viewer-allow=""
+                aria-pressed={statusFilter === "prepared"}
+                title="Solo chiavi preparate"
+                onClick={() => setStatusFilter((current) => (current === "prepared" ? null : "prepared"))}
+                className={cn(
+                  "rounded-xl border-2 border-sky-600 bg-sky-400 px-1 py-3",
+                  statusFilter === "prepared" && "ring-2 ring-sky-950 ring-offset-2"
+                )}
+              >
                 <p className="text-2xl font-semibold tabular-nums text-sky-950">{displayTotals.prepared}</p>
                 <p className="text-xs font-medium text-sky-950">Preparate</p>
-              </div>
-              <div className="rounded-xl border-2 border-amber-500 bg-amber-400 px-1 py-3">
+              </button>
+              <button
+                type="button"
+                data-testid="filter-with-cleaner"
+                data-viewer-allow=""
+                aria-pressed={statusFilter === "with_cleaner"}
+                title="Solo chiavi non riconsegnate"
+                onClick={() => setStatusFilter((current) => (current === "with_cleaner" ? null : "with_cleaner"))}
+                className={cn(
+                  "rounded-xl border-2 border-amber-500 bg-amber-400 px-1 py-3",
+                  statusFilter === "with_cleaner" && "ring-2 ring-amber-950 ring-offset-2"
+                )}
+              >
                 <p className="text-2xl font-semibold tabular-nums text-amber-950">{displayTotals.withCleaner}</p>
                 <p className="text-xs font-medium text-amber-950">Consegnate</p>
-              </div>
-              <div className="rounded-xl border-2 border-emerald-700 bg-emerald-600 px-1 py-3">
+              </button>
+              <button
+                type="button"
+                data-testid="filter-returned"
+                data-viewer-allow=""
+                aria-pressed={statusFilter === "returned"}
+                title="Solo chiavi restituite"
+                onClick={() => setStatusFilter((current) => (current === "returned" ? null : "returned"))}
+                className={cn(
+                  "rounded-xl border-2 border-emerald-700 bg-emerald-600 px-1 py-3",
+                  statusFilter === "returned" && "ring-2 ring-emerald-950 ring-offset-2"
+                )}
+              >
                 <p className="text-2xl font-semibold tabular-nums text-white">{displayTotals.returned}</p>
                 <p className="text-xs font-medium text-white">Restituite</p>
-              </div>
-              <div className="rounded-xl border-2 border-slate-300 bg-white px-1 py-3 dark:border-slate-600 dark:bg-slate-950">
+              </button>
+              <button
+                type="button"
+                data-testid="filter-bags"
+                data-viewer-allow=""
+                aria-pressed={statusFilter === "bags"}
+                title="Solo borsoni da segnare"
+                onClick={() => setStatusFilter((current) => (current === "bags" ? null : "bags"))}
+                className={cn(
+                  "rounded-xl border-2 border-slate-300 bg-white px-1 py-3 dark:border-slate-600 dark:bg-slate-950",
+                  statusFilter === "bags" && "ring-2 ring-slate-900 ring-offset-2 dark:ring-white"
+                )}
+              >
                 <p className="text-xl font-semibold tabular-nums text-slate-800 dark:text-slate-100 sm:text-2xl">
                   <span className="text-emerald-600">{bagTotals.ready}</span>
                   <span>/{bagTotals.ready + bagTotals.missing}</span>
                 </p>
                 <p className="text-xs font-medium text-slate-700 dark:text-slate-200">Borsoni</p>
-              </div>
+              </button>
             </div>
           )}
         </div>
@@ -1024,9 +1108,11 @@ export default function KeyRegistry() {
           <p className="py-16 text-center text-muted-foreground">
             {searchQuery
               ? "Nessuna chiave corrisponde alla ricerca."
-              : physicalOnly
-                ? "Nessuna chiave fisica assegnata in questa giornata."
-                : "Nessuna chiave assegnata in questa giornata."}
+              : statusFilter
+                ? "Nessuna chiave in questo stato."
+                : physicalOnly
+                  ? "Nessuna chiave fisica assegnata in questa giornata."
+                  : "Nessuna chiave assegnata in questa giornata."}
           </p>
         ) : (
           <div className="space-y-4 pb-8">
@@ -1044,31 +1130,57 @@ export default function KeyRegistry() {
                 (apartment) => keyHandoverStatus(apartment) === "returned"
               ).length;
               const outKeys = cleaner.apartments.filter(isOutWithCleaner);
+              const heldBefore = [...(cleaner.heldBefore ?? [])].sort((a, b) => a.workDate.localeCompare(b.workDate));
+              const heldSince = heldBefore[0]
+                ? format(parseISO(heldBefore[0].workDate), "d MMMM", { locale: it })
+                : "";
               const cleanerName = cleanerTitle(cleaner);
               return (
                 <section key={cleaner.cleanerId} className="overflow-hidden rounded-2xl border bg-card shadow-sm">
                   <header className="flex items-center gap-3 border-b px-4 py-3">
                     <h2 className="min-w-0 truncate text-xl font-semibold">{cleanerName}</h2>
-                    {outKeys.length > 0 ? (
-                      <button
-                        type="button"
-                        data-testid="button-return-keys"
-                        data-viewer-allow=""
-                        title="Riconsegna chiavi"
-                        aria-label={`Riconsegna le chiavi di ${cleanerName}`}
-                        onClick={() => setReturnCleanerId(cleaner.cleanerId)}
-                        className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full border-2 border-amber-500 bg-white text-amber-500"
-                      >
-                        <KeyRound className="h-6 w-6" aria-hidden />
-                      </button>
+                    {outKeys.length > 0 || heldBefore.length > 0 ? (
+                      <>
+                        <button
+                          type="button"
+                          data-testid="button-return-keys"
+                          data-viewer-allow=""
+                          title={heldSince ? `Chiavi in mano dal ${heldSince}` : "Riconsegna chiavi"}
+                          aria-label={
+                            heldSince
+                              ? `Chiavi di ${cleanerName} in mano dal ${heldSince}`
+                              : `Riconsegna le chiavi di ${cleanerName}`
+                          }
+                          onClick={() => setReturnCleanerId(cleaner.cleanerId)}
+                          className={cn(
+                            "inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full border-2 bg-white",
+                            heldBefore.some((alert) => alert.kind === "lost") && outKeys.length === 0
+                              ? "border-red-600 text-red-600"
+                              : "border-amber-500 text-amber-500"
+                          )}
+                        >
+                          <KeyRound className="h-6 w-6" aria-hidden />
+                        </button>
+                        {heldSince ? (
+                          <span className="shrink-0 text-sm font-semibold capitalize text-amber-700 dark:text-amber-300">
+                            dal {heldSince}
+                          </span>
+                        ) : null}
+                      </>
                     ) : null}
                     <p className="ml-auto shrink-0 text-lg font-medium tabular-nums">
                       Matricola {cleaner.matricola ?? `ID ${cleaner.cleanerId}`}
                     </p>
                   </header>
-                  <p className="px-4 pt-3 text-sm text-muted-foreground">
-                    {prepared} preparate · {withCleaner} consegnate · {returned} restituite
-                  </p>
+                  {cleaner.apartments.length > 0 ? (
+                    <p className="px-4 pt-3 text-sm text-muted-foreground">
+                      {prepared} preparate · {withCleaner} consegnate · {returned} restituite
+                    </p>
+                  ) : (
+                    <p className="px-4 pt-3 text-sm text-muted-foreground">
+                      Chiavi ancora in mano da un giorno precedente.
+                    </p>
+                  )}
                   <ul className="space-y-2 p-3">
                     {cleaner.apartments.map((apartment) => {
                       const pending = pendingIds.has(apartment.taskId);
@@ -1284,19 +1396,21 @@ export default function KeyRegistry() {
         )}
       </div>
       <Dialog
-        open={returnCleanerId !== null && returnKeys.length > 0}
+        open={returnCleanerId !== null && (returnKeys.length > 0 || heldBeforeKeys.length > 0)}
         onOpenChange={(open) => {
           if (!open) setReturnCleanerId(null);
         }}
       >
-        <DialogContent className="max-w-md">
+        <DialogContent className="max-w-lg">
           <DialogHeader>
             <DialogTitle>Riconsegna chiavi</DialogTitle>
             <DialogDescription>
-              {returnCleaner ? `${cleanerTitle(returnCleaner)} ha ancora queste chiavi. Tocca un codice per riconsegnarla.` : "Tocca un codice per riconsegnare la chiave."}
+              {returnCleaner
+                ? `${cleanerTitle(returnCleaner)} ha ancora queste chiavi. Il giorno è quello da cui ce l'ha in mano. Tocca un codice per riconsegnarla.`
+                : "Tocca un codice per riconsegnare la chiave."}
             </DialogDescription>
           </DialogHeader>
-          <ul className="space-y-2">
+          <ul className="space-y-3">
             {returnKeys.map((apartment) => {
               const pending = pendingIds.has(apartment.taskId);
               return (
@@ -1307,15 +1421,58 @@ export default function KeyRegistry() {
                     disabled={pending || viewer}
                     aria-label={`Riconsegna chiave ${apartment.logisticCode}`}
                     onClick={() => cycleStatus(apartment)}
-                    className="flex w-full items-center gap-4 rounded-xl border border-amber-500 bg-card px-4 py-3 text-left text-foreground touch-manipulation disabled:opacity-60"
+                    className="flex w-full items-start gap-4 rounded-xl border border-amber-500 bg-card px-4 py-3 text-left text-foreground touch-manipulation disabled:opacity-60"
                   >
-                    <span className="inline-flex h-11 shrink-0 items-center justify-center gap-1.5 rounded-full border-2 border-amber-500 bg-amber-400 px-3 text-lg font-semibold tabular-nums text-amber-950">
+                    <span className="mt-0.5 inline-flex h-11 shrink-0 items-center justify-center gap-1.5 rounded-full border-2 border-amber-500 bg-amber-400 px-3 text-lg font-semibold tabular-nums text-amber-950">
                       {pending ? <Loader2 className="h-5 w-5 animate-spin" aria-hidden /> : <KeyRound className="h-5 w-5 shrink-0" aria-hidden />}
                       {apartment.logisticCode}
                     </span>
-                    <span className="min-w-0 flex-1">
-                      <span className="block truncate text-sm font-medium text-foreground">{apartment.aptCode || "—"}</span>
-                      <span className="block truncate text-sm text-muted-foreground">{apartment.customerName || "—"}</span>
+                    <span className="min-w-0 flex-1 space-y-1">
+                      <span className="block text-sm font-medium leading-snug text-foreground">{apartment.aptCode || "—"}</span>
+                      <span className="block text-sm leading-snug text-muted-foreground">{apartment.customerName || "—"}</span>
+                    </span>
+                  </button>
+                </li>
+              );
+            })}
+            {heldBeforeKeys.map((alert) => {
+              const lost = alert.kind === "lost";
+              const pending = priorPending.has(`${alert.workDate}:${alert.taskId}`);
+              return (
+                <li key={`${alert.kind}-${alert.workDate}-${alert.taskId}`}>
+                  <button
+                    type="button"
+                    data-testid="button-return-held-key"
+                    disabled={pending || viewer}
+                    aria-label={`Riconsegna chiave ${alert.logisticCode} in mano dal ${alert.workDate}`}
+                    onClick={() => resolvePriorAlert(alert)}
+                    className={cn(
+                      "flex w-full items-start gap-4 rounded-xl border bg-card px-4 py-3 text-left text-foreground touch-manipulation disabled:opacity-60",
+                      lost ? "border-red-600" : "border-amber-500"
+                    )}
+                  >
+                    <span
+                      className={cn(
+                        "mt-0.5 inline-flex h-11 shrink-0 items-center justify-center gap-1.5 rounded-full border-2 px-3 text-lg font-semibold tabular-nums",
+                        lost
+                          ? "border-red-600 bg-red-600 text-white"
+                          : "border-amber-500 bg-amber-400 text-amber-950"
+                      )}
+                    >
+                      {pending ? <Loader2 className="h-5 w-5 animate-spin" aria-hidden /> : <KeyRound className="h-5 w-5 shrink-0" aria-hidden />}
+                      {alert.logisticCode}
+                    </span>
+                    <span className="min-w-0 flex-1 space-y-1">
+                      <span
+                        className={cn(
+                          "block text-base font-semibold capitalize leading-snug",
+                          lost ? "text-red-600 dark:text-red-300" : "text-amber-700 dark:text-amber-300"
+                        )}
+                      >
+                        dal {format(parseISO(alert.workDate), "EEEE d MMMM yyyy", { locale: it })}
+                      </span>
+                      <span className="block text-sm font-medium leading-snug">{alert.aptCode || "—"}</span>
+                      <span className="block text-sm leading-snug text-muted-foreground">{alert.customerName || "—"}</span>
                     </span>
                   </button>
                 </li>

@@ -60,6 +60,7 @@ export type KeyPriorAlert = {
   workDate: string;
   taskId: number;
   logisticCode: string;
+  cleanerId?: number | null;
   cleanerName: string;
   matricola: string | null;
   aptCode: string | null;
@@ -127,6 +128,8 @@ export type KeyRegistryCleaner = {
   alias?: string | null;
   matricola: string | null;
   apartments: KeyRegistryApartment[];
+  /** Chiavi prese in un giorno precedente e non ancora riconsegnate. Restano su ogni data successiva. */
+  heldBefore?: KeyPriorAlert[];
 };
 
 /** Data di calendario a Roma, nel formato YYYY-MM-DD. */

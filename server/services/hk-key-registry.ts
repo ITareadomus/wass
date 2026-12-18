@@ -396,11 +396,38 @@ export async function loadKeyRegistry(workDate: string): Promise<KeyRegistryPayl
           : handover.noteByTaskId.get(apartment.taskId) ?? null;
     }
   }
-  const priorAlerts = await loadPriorAlerts(
-    workDate,
-    rows.flatMap((cleaner) => cleaner.apartments.map((apartment) => apartment.logisticCode))
-  );
-  attachPriorAlerts(rows, priorAlerts);
+  const openBefore = await loadOpenHandoversBefore(workDate);
+  attachPriorAlerts(rows, indexAlertsByCode(openBefore));
+  const holderIds = [...new Set(openBefore.map((alert) => alert.cleanerId).filter((id): id is number => Number.isInteger(id) && (id ?? 0) > 0))];
+  const missingAliasIds = holderIds.filter((id) => !aliases.has(id));
+  if (missingAliasIds.length > 0) {
+    const moreAliases = await loadCleanerAliases(missingAliasIds);
+    moreAliases.forEach((alias, id) => aliases.set(id, alias));
+  }
+  const heldByCleaner = new Map<number, KeyPriorAlert[]>();
+  for (const alert of openBefore) {
+    const cleanerId = alert.cleanerId;
+    if (!cleanerId) continue;
+    const list = heldByCleaner.get(cleanerId) ?? [];
+    list.push(alert);
+    heldByCleaner.set(cleanerId, list);
+  }
+  for (const cleaner of rows) {
+    cleaner.heldBefore = heldByCleaner.get(cleaner.cleanerId) ?? [];
+    heldByCleaner.delete(cleaner.cleanerId);
+  }
+  for (const [cleanerId, alerts] of heldByCleaner) {
+    const storedName = alerts[0]?.cleanerName?.trim() ?? "";
+    rows.push({
+      cleanerId,
+      name: storedName,
+      lastname: "",
+      alias: aliases.get(cleanerId) ?? (storedName || null),
+      matricola: alerts[0]?.matricola ?? null,
+      apartments: [],
+      heldBefore: alerts,
+    });
+  }
   const apartments = rows.flatMap((cleaner) => cleaner.apartments).filter((apartment) => apartment.physicalKey);
   const totals = {
     keys: apartments.length,
@@ -413,37 +440,43 @@ export async function loadKeyRegistry(workDate: string): Promise<KeyRegistryPayl
   return { date: workDate, totals, cleaners: rows };
 }
 
-async function loadPriorAlerts(workDate: string, logisticCodes: string[]): Promise<Map<string, KeyPriorAlert[]>> {
-  const codes = [...new Set(logisticCodes.flatMap((code) => logisticCodeKeys(code)))];
-  const byCode = new Map<string, KeyPriorAlert[]>();
-  if (codes.length === 0) return byCode;
+async function loadOpenHandoversBefore(workDate: string): Promise<KeyPriorAlert[]> {
   const result = await query(
     `
-      SELECT to_char(work_date, 'YYYY-MM-DD') AS work_date, task_id, logistic_code, cleaner_name, matricola, apt_code, customer_name, lost
+      SELECT to_char(work_date, 'YYYY-MM-DD') AS work_date, task_id, cleaner_id, logistic_code, cleaner_name, matricola, apt_code, customer_name, lost
       FROM hk_key_handovers
       WHERE work_date < $1::date
-        AND logistic_code = ANY($2::text[])
         AND (lost = TRUE OR (delivered = TRUE AND returned = FALSE AND lost = FALSE))
-      ORDER BY work_date DESC, logistic_code ASC
+      ORDER BY work_date ASC, logistic_code ASC
     `,
-    [workDate, codes]
+    [workDate]
   );
+  const alerts: KeyPriorAlert[] = [];
   for (const row of result.rows) {
     const logisticCode = String(row.logistic_code ?? "");
     const workDay = asWorkDate(row.work_date);
     const taskId = Number(row.task_id);
+    const cleanerId = Number(row.cleaner_id);
     if (!logisticCode || !workDay || !Number.isInteger(taskId) || taskId <= 0) continue;
-    const alert: KeyPriorAlert = {
+    alerts.push({
       kind: row.lost === true ? "lost" : "unreturned",
       workDate: workDay,
       taskId,
       logisticCode,
+      cleanerId: Number.isInteger(cleanerId) && cleanerId > 0 ? cleanerId : null,
       cleanerName: asText(row.cleaner_name) ?? "",
       matricola: asText(row.matricola),
       aptCode: asText(row.apt_code),
       customerName: asText(row.customer_name),
-    };
-    for (const key of logisticCodeKeys(logisticCode)) {
+    });
+  }
+  return alerts;
+}
+
+function indexAlertsByCode(alerts: KeyPriorAlert[]): Map<string, KeyPriorAlert[]> {
+  const byCode = new Map<string, KeyPriorAlert[]>();
+  for (const alert of alerts) {
+    for (const key of logisticCodeKeys(alert.logisticCode)) {
       const list = byCode.get(key) ?? [];
       list.push(alert);
       byCode.set(key, list);
