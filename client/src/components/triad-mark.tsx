@@ -69,10 +69,10 @@ function diamondColors(level: { color: string; colorBg: string }) {
 
 /** Il livello aggiunto, di prova o per la giornata, resta verde anche se il livello successivo ha un altro colore. */
 const EXTRA_GREEN = {
-  light: "#1B6B3A",
-  mid: "#14532D",
-  dark: "#0B3A1E",
-  stroke: "#3DCF63",
+  light: "#DCFCE7",
+  mid: "#BBF7D0",
+  dark: "#86EFAC",
+  stroke: "#166534",
 };
 
 function Diamond({
@@ -120,12 +120,12 @@ function Diamond({
         <g
           transform="translate(5 6.15)"
           fill="none"
-          stroke="#F0FDF4"
-          strokeWidth="0.85"
+          stroke="#00E03A"
+          strokeWidth="0.5"
           strokeLinecap="round"
         >
-          <circle r="1.9" />
-          <path d="M0 -0.9 V0.15 H0.9" />
+          <circle r="1.45" />
+          <path d="M0 -0.65 V0.1 H0.65" />
         </g>
       ) : sign ? (
         <text
@@ -259,7 +259,10 @@ export function CleanerTriadMark({
           gradientId={`triad-${reactId}-clock-${index}`}
           colors={EXTRA_GREEN}
           className={dim}
+          faded
           icon={size === "sm" ? undefined : "clock"}
+          strokeColor="#3DCF63"
+          fillColor="#14532D"
         />
       ))}
     </span>

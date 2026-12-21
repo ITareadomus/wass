@@ -1426,6 +1426,14 @@ const valueFieldClass = (editable: boolean, manual: boolean) =>
           releasedTaskIds: Array.isArray(body?.releasedTaskIds) ? body.releasedTaskIds : [],
         },
       }));
+      window.dispatchEvent(new CustomEvent("wass-handover-changed", {
+        detail: {
+          date: effectiveWorkDate,
+          categoryId,
+          entryId: typeof body?.entryId === "number" ? body.entryId : undefined,
+          values: body?.values && typeof body.values === "object" ? body.values : {},
+        },
+      }));
       await noteQueryClient.invalidateQueries({ queryKey: ["/api/handover", "peek", effectiveWorkDate] });
       setNoteMenu(null);
       toast({ title: "Note operative", description: `${noteCode} aggiunto` });

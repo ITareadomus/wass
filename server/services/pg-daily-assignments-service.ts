@@ -2682,10 +2682,14 @@ export class PgDailyAssignmentsService {
    * Returns same structure as create_containers.py:
    * { containers: { early_out: { tasks: [...], count: N }, high_priority: {...}, low_priority: {...} } }
    */
-  async loadContainers(workDate: string, scope: string | null = 'housekeeping'): Promise<any | null> {
+  async loadContainers(
+    workDate: string,
+    scope: string | null = 'housekeeping',
+    options?: { ensureCancelledLocks?: boolean },
+  ): Promise<any | null> {
     try {
       const normalizedScope = this.normalizeScope(scope);
-      if (normalizedScope !== "alg-test") {
+      if (normalizedScope !== "alg-test" && options?.ensureCancelledLocks !== false) {
         try {
           await this.ensureCancelledTaskContainerLocks(workDate);
         } catch (lockError) {

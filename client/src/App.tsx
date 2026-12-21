@@ -18,6 +18,7 @@ import CleanerAnagrafica from "@/pages/cleaner-anagrafica";
 import LostKeys, { UnreturnedKeys } from "@/pages/lost-keys";
 import NotFound from "@/pages/not-found";
 import DayComparison from "@/pages/day-comparison";
+import HousekeepingTutorial from "@/pages/housekeeping-tutorial";
 import { useEffect, useState } from "react";
 import { WassSiteHeader } from "@/components/wass-site-header";
 import { Button } from "@/components/ui/button";
@@ -36,6 +37,7 @@ import {
   LOGISTICS_HOME_PATH,
   type StoredUser,
 } from "@/lib/auth-role";
+import { readTutorialEnabled, useTutorialEnabled } from "@/lib/tutorial-enabled";
 
 const OFFICE_SCOPE_ENABLED = false;
 
@@ -47,6 +49,7 @@ function GlobalHeader() {
   }, [location]);
   const role = sessionUser?.role ?? getStoredUserRole();
   const betaAccess = isBetaTesterAccess(sessionUser);
+  const tutorialEnabled = useTutorialEnabled();
   const logisticsOnly = isLogisticaRole(role);
   const assignmentsHomeHref = homePathForRole(role);
   const isConvocazioniPage =
@@ -63,7 +66,8 @@ function GlobalHeader() {
     location === "/chiavi-smarrite" ||
     location === "/chiavi-non-restituite" ||
     location === "/comparison" ||
-    location === "/alg-test";
+    location === "/alg-test" ||
+    location === "/tutorial";
 
   useEffect(() => {
     if (typeof window === "undefined" || OFFICE_SCOPE_ENABLED) return;
@@ -119,6 +123,20 @@ function GlobalHeader() {
               </Button>
             </Link>
           ) : null}
+          {tutorialEnabled && location !== "/tutorial" && (
+            <Link href="/tutorial">
+              <Button
+                variant="outline"
+                size="sm"
+                className="rounded-full"
+                title="Tutorial con appartamenti e cleaner finti, senza toccare il database"
+                data-testid="link-tutorial-global"
+                data-viewer-allow=""
+              >
+                Tutorial
+              </Button>
+            </Link>
+          )}
           {betaAccess && location !== "/alg-test" && (
             <Link href="/alg-test">
               <Button
@@ -219,6 +237,11 @@ function ProtectedRoute({ component: Component }: { component: () => JSX.Element
         setLocation(LOGISTICS_HOME_PATH);
         return;
       }
+      if (location === "/tutorial" && !(await readTutorialEnabled())) {
+        setAllowed(false);
+        setLocation(homePathForRole(role));
+        return;
+      }
       setAllowed(true);
     };
     void run();
@@ -260,6 +283,9 @@ function Router() {
       </Route>
       <Route path="/generate-assignments" key="housekeeping-assignments">
         {() => <ProtectedRoute key="housekeeping-assignments" component={GenerateAssignments} />}
+      </Route>
+      <Route path="/tutorial">
+        {() => <ProtectedRoute component={HousekeepingTutorial} />}
       </Route>
       <Route path="/generate-logistics-assignments/driver/:driverId">
         {() => <ProtectedRoute component={LogisticsDriverSheet} />}

@@ -53,6 +53,7 @@ export type HandoverMaterialLine = {
 };
 
 export type HandoverEntry = {
+  id?: number;
   values: Record<string, string>;
   materials: HandoverMaterialLine[];
 };
@@ -327,7 +328,7 @@ async function loadCategories(conn: mysql.Connection, handoverId: number): Promi
   return categories.map((category) => ({
     ...category,
     fields: fieldsByCategory.get(category.id) ?? [],
-    entries: (entriesByCategory.get(category.id) ?? []).map(({ values, materials }) => ({ values, materials })),
+    entries: (entriesByCategory.get(category.id) ?? []).map(({ id, values, materials }) => ({ id, values, materials })),
   }));
 }
 
@@ -418,7 +419,14 @@ export async function appendHandoverTask(
   date: string,
   categoryId: number,
   input: { code: string; street?: string | null; optionId?: number | null },
-): Promise<{ ok: true; lockedTaskIds: number[]; releasedTaskIds: number[] }> {
+): Promise<{
+  ok: true;
+  categoryId: number;
+  entryId: number;
+  values: Record<string, string>;
+  lockedTaskIds: number[];
+  releasedTaskIds: number[];
+}> {
   if (!isWorkDate(date)) throw new HandoverError(400, "Data non valida");
   const code = input.code.trim();
   if (!code) throw new HandoverError(400, "Manca il codice ADAM");
@@ -456,7 +464,12 @@ export async function appendHandoverTask(
       ]);
     }
     await conn.query(`UPDATE app_handover SET updated_at = NOW() WHERE id = ?`, [handoverId]);
-    return { ok: true as const };
+    return {
+      ok: true as const,
+      categoryId,
+      entryId,
+      values: Object.fromEntries(values.map(([fieldId, value]) => [String(fieldId), value])),
+    };
   });
   const locks = await syncCancelledContainerLocks(date);
   return { ...saved, ...locks };

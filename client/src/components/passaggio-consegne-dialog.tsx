@@ -75,6 +75,7 @@ type HandoverField = {
 };
 
 type HandoverEntry = {
+  id?: number;
   key: string;
   values: Record<string, string>;
   materials: MaterialLine[];
@@ -994,7 +995,7 @@ function ReadSheet({ doc }: { doc: HandoverDoc }) {
           .filter((item) => entryHasContent(item.bits)),
       ),
     })),
-  ).filter((section) => section.entries.length > 0 || isGeneralNotes(section.category.name));
+  ).filter((section) => section.entries.length > 0);
 
   const indexRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -1059,7 +1060,7 @@ function ReadSheet({ doc }: { doc: HandoverDoc }) {
               const clock = bits.time ? bits.time.replace(/^0(\d:)/, "$1") : null;
               const deadline = clock ? `entro le ${clock}` : null;
               return (
-              <li key={entry.key} className="border-b border-border/50 px-4 py-3.5 last:border-b-0">
+              <li key={entry.id ?? entry.key} className="border-b border-border/50 px-4 py-3.5 last:border-b-0">
                 <div className="flex flex-wrap items-center gap-2">
                   {bits.code ? (
                     <span
@@ -1177,7 +1178,8 @@ function decorate(raw: HandoverDoc): HandoverDoc {
       ...category,
       fields: category.fields ?? [],
       entries: (category.entries ?? []).map((entry) => ({
-        key: entry.key || uid(),
+        id: entry.id,
+        key: entry.key || (entry.id != null ? `id-${entry.id}` : uid()),
         values: entry.values ?? {},
         materials: (entry.materials ?? []).map((line) => ({ ...line, packageId: line.packageId ?? null })),
       })),
@@ -1412,7 +1414,7 @@ function CategoryEntries({
   return (
     <>
       {category.entries.map((entry, index) => (
-        <EntryFrame key={entry.key} index={index} onRemove={() => onRemove(entry.key)}>
+        <EntryFrame key={entry.id ?? entry.key} index={index} onRemove={() => onRemove(entry.key)}>
           <EntryFields
             category={category}
             entry={entry}
@@ -1593,6 +1595,62 @@ function PassaggioConsegneDialog({
     // persist and enqueue are recreated each render; the load should follow the open date only.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, key, reloadToken]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onHandoverChanged = (event: Event) => {
+      const detail = (event as CustomEvent<{
+        date?: string;
+        categoryId?: number;
+        entryId?: number;
+        values?: Record<string, string>;
+      }>).detail;
+      if (!detail || detail.date !== keyRef.current) return;
+      if (!dirty.current) {
+        void enqueue(async () => {
+          try {
+            const response = await apiRequest("GET", `/api/handover?date=${keyRef.current}`);
+            const data = decorate((await response.json()) as HandoverDoc);
+            if (data.date !== keyRef.current) return;
+            latest.current = data;
+            dirty.current = false;
+            setDoc(data);
+          } catch {
+            setReloadToken((token) => token + 1);
+          }
+        });
+        return;
+      }
+      const categoryId = Number(detail.categoryId);
+      if (!Number.isInteger(categoryId) || categoryId <= 0) return;
+      writeDoc(
+        (current) => ({
+          ...current,
+          categories: current.categories.map((category) =>
+            category.id !== categoryId
+              ? category
+              : {
+                  ...category,
+                  entries: [
+                    ...category.entries,
+                    {
+                      id: detail.entryId,
+                      key: detail.entryId != null ? `id-${detail.entryId}` : uid(),
+                      values: detail.values ?? {},
+                      materials: [],
+                    },
+                  ],
+                },
+          ),
+        }),
+        true,
+      );
+    };
+    window.addEventListener("wass-handover-changed", onHandoverChanged);
+    return () => window.removeEventListener("wass-handover-changed", onHandoverChanged);
+    // enqueue and writeDoc follow the open sheet; the listener only needs the open flag.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open]);
 
   const patchEntry = (categoryId: number, entryKey: string, recipe: (entry: HandoverEntry) => HandoverEntry) => {
     writeDoc(
@@ -1902,8 +1960,8 @@ function PassaggioConsegneDialog({
                 </Button>
               </div>
             </div>
-            <div className="flex flex-col gap-2">
-              <div className="flex items-center gap-1">
+            <div className="flex items-center gap-2">
+              <div className="flex shrink-0 items-center gap-1">
                 <Button
                   type="button"
                   variant="outline"
@@ -1947,7 +2005,7 @@ function PassaggioConsegneDialog({
                 </Button>
               </div>
               {!dayIsEmpty || mode === "edit" ? (
-                <div className={cn("flex items-center gap-2", docked ? "flex-nowrap" : "flex-wrap")}>
+                <div className="ml-auto flex shrink-0 items-center justify-end gap-2">
                   {mode === "read" && !dayIsEmpty ? (
                     <Button
                       type="button"

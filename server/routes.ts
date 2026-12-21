@@ -2321,6 +2321,29 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
+  app.get("/api/tutorial/day-snapshot", async (req, res) => {
+    try {
+      const workDate = String(req.query.date || "");
+      if (!isValidWorkDate(workDate)) {
+        return res.status(400).json({ success: false, error: "Data non valida" });
+      }
+      const { pgSettingsService } = await import("./services/pg-settings-service");
+      const settings = (await pgSettingsService.getSettings("app_settings")) ?? {};
+      if (settings.tutorial_enabled !== true) {
+        return res.status(403).json({ success: false, error: "Tutorial disattivato" });
+      }
+      const includeAssignments = String(req.query.assignments ?? "1") !== "0";
+      const { buildTutorialDaySnapshot } = await import("./services/tutorial-day-snapshot");
+      const day = await buildTutorialDaySnapshot(workDate, includeAssignments);
+      res.json({ success: true, day });
+    } catch (error: any) {
+      const message = error?.message || "Copia giornata non riuscita";
+      const missing = /Nessun (cleaner|appartamento)/.test(message);
+      if (!missing) console.error("GET /api/tutorial/day-snapshot:", error);
+      res.status(missing ? 404 : 500).json({ success: false, error: message });
+    }
+  });
+
   app.get("/api/day-comparison", async (req, res) => {
     try {
       const workDate = String(req.query.date || "");

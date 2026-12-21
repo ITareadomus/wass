@@ -21,6 +21,7 @@ import { CleanerTriadMark, type CleanerTriadeLevel } from "@/components/triad-ma
 import { setTriadeEnabledCache } from "@/lib/triade-enabled";
 import { setAlgorithmAssignEnabledCache } from "@/lib/algorithm-assign-enabled";
 import { setPassaggioConsegneEnabledCache } from "@/lib/passaggio-consegne-enabled";
+import { setTutorialEnabledCache } from "@/lib/tutorial-enabled";
 
 interface Client {
   client_id: number;
@@ -76,6 +77,7 @@ interface SettingsData {
   triade_enabled: boolean;
   algorithm_assign_enabled: boolean;
   passaggio_consegne_enabled: boolean;
+  tutorial_enabled: boolean;
   operation_base_minutes: Record<string, number>;
 }
 
@@ -131,6 +133,7 @@ function withSettingsDefaults(data: Partial<SettingsData>): SettingsData {
     triade_enabled: data.triade_enabled !== false,
     algorithm_assign_enabled: data.algorithm_assign_enabled !== false,
     passaggio_consegne_enabled: data.passaggio_consegne_enabled !== false,
+    tutorial_enabled: data.tutorial_enabled === true,
     operation_base_minutes: normalizeOperationBaseMinutes(data.operation_base_minutes),
   };
 }
@@ -242,6 +245,7 @@ export default function SystemSettings() {
         setTriadeEnabledCache(settings.triade_enabled);
         setAlgorithmAssignEnabledCache(settings.algorithm_assign_enabled);
         setPassaggioConsegneEnabledCache(settings.passaggio_consegne_enabled);
+        setTutorialEnabledCache(settings.tutorial_enabled);
         toast({
           title: "Impostazioni salvate",
           description: "Le modifiche sono state salvate con successo",
@@ -409,6 +413,28 @@ export default function SystemSettings() {
                     checked={settings.passaggio_consegne_enabled}
                     onCheckedChange={(checked) =>
                       setSettings((prev) => (prev ? { ...prev, passaggio_consegne_enabled: checked } : prev))
+                    }
+                  />
+                </div>
+              </CardContent>
+            </Card>
+            <Card>
+              <CardHeader>
+                <CardTitle className="text-lg">Tutorial</CardTitle>
+                <CardDescription>
+                  Pagina di prova con appartamenti e cleaner, senza modificare la giornata vera.
+                </CardDescription>
+              </CardHeader>
+              <CardContent>
+                <div className="flex items-center justify-between gap-4">
+                  <Label htmlFor="tutorial-enabled" className="text-sm">
+                    Tutorial attivo
+                  </Label>
+                  <Switch
+                    id="tutorial-enabled"
+                    checked={settings.tutorial_enabled}
+                    onCheckedChange={(checked) =>
+                      setSettings((prev) => (prev ? { ...prev, tutorial_enabled: checked } : prev))
                     }
                   />
                 </div>

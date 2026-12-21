@@ -112,6 +112,7 @@ export function isLogisticaPathAllowed(pathname: string, search = ""): boolean {
   if (
     path === "/generate-assignments" ||
     path.startsWith("/generate-assignments/") ||
+    path === "/tutorial" ||
     path === "/unconfirmed-tasks" ||
     path.startsWith("/unconfirmed-tasks/") ||
     path === "/convocazioni" ||
