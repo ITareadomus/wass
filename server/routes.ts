@@ -1590,17 +1590,18 @@ export async function registerRoutes(app: Express): Promise<Server> {
         console.log(`✅ Eccezioni triade cancellate per ${workDate}`);
       }
 
-      // La prova rilegge i task già nel database, senza il cleaner già presente su ADAM.
+      // La prova rilegge i task già nel database. I preassegnati restano sul cleaner.
       if (resolvedScope === "alg-test") {
-        const { refillAlgTestContainersFromDb } = await import("./services/alg-test-containers");
+        const { refillAlgTestContainersFromDb, pinAlgTestProtectedTasks } = await import("./services/alg-test-containers");
         const refilled = await refillAlgTestContainersFromDb(workDate);
-        console.log(`✅ Reset prova: ${refilled.taskCount} task nei contenitori per ${workDate}`);
+        const pinned = await pinAlgTestProtectedTasks(workDate);
+        console.log(`✅ Reset prova: ${refilled.taskCount} task nei contenitori, ${pinned} preassegnati o bloccati lasciati sul cleaner per ${workDate}`);
         return res.json({
           success: true,
-          message: "Timeline di prova svuotata. I task tornano nei contenitori, senza assegnazione ADAM.",
+          message: "Timeline di prova svuotata. I task non preassegnati tornano nei contenitori. I preassegnati restano sul cleaner.",
           containersRefreshed: true,
           taskCount: refilled.taskCount,
-          preassignedRehydrated: 0,
+          preassignedRehydrated: pinned,
         });
       }
 
@@ -1614,30 +1615,20 @@ export async function registerRoutes(app: Express): Promise<Server> {
         console.log(`✅ Containers rigenerati da ADAM`);
       }
 
-      // In DEVELOPMENT resettiamo TUTTO, comprese le task pre-assegnate:
-      // non le reidratiamo così tornano nei container come le altre.
-      // In PRODUZIONE il comportamento resta invariato (reidratazione attiva).
-      const { isDevelopmentEnvironment } = await import("../shared/work-date-access");
-      const isDev = isDevelopmentEnvironment();
-
-      let rehydratedPreassigned = 0;
-      if (isDev || resolvedScope === "alg-test") {
-        console.log(`🧪 Reset senza reidratare assegnazioni (${resolvedScope})`);
-      } else {
-        const rehydrateResult = await rehydratePreassignedAssignmentsFromAdam(
-          workDate,
-          currentUsername,
-          resolvedScope
-        );
-        rehydratedPreassigned = rehydrateResult.rehydrated;
-      }
+      // I preassegnati non tornano nei contenitori: dopo il reset restano sul cleaner.
+      const rehydrateResult = await rehydratePreassignedAssignmentsFromAdam(
+        workDate,
+        currentUsername,
+        resolvedScope
+      );
+      const rehydratedPreassigned = rehydrateResult.rehydrated;
 
       // === RESET: NON modificare selected_cleaners ===
       console.log(`✅ Reset completato - selected_cleaners NON modificato`);
 
       res.json({ 
         success: true, 
-        message: "Timeline resettata e containers rigenerati da ADAM",
+        message: "Timeline resettata. I task non preassegnati tornano nei contenitori. I preassegnati restano sul cleaner.",
         containersRefreshed: refreshResult.success,
         preassignedRehydrated: rehydratedPreassigned,
       });
@@ -13428,10 +13419,19 @@ app.post("/api/transfer-to-adam", async (req, res) => {
         workDate,
         resolveScopeFromReq(req),
         req.body?.workload == null ? undefined : parseWorkloadBalanceChoice(req.body.workload),
+        req.body?.ignoreTriade === true,
       );
       res.json({ success: true, hypotheses });
     } catch (error: any) {
       console.error("❌ Errore optimizer hypotheses:", error);
+      if (error?.name === "AssignmentBlockedError") {
+        return res.status(409).json({
+          success: false,
+          error: error.code,
+          message: error.message,
+          shortages: error.shortages ?? [],
+        });
+      }
       res.status(500).json({
         success: false,
         error: error.message,

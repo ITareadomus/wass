@@ -106,7 +106,7 @@ export function AlgTestAlgorithmSettingsButton() {
           <DialogHeader>
             <DialogTitle>Impostazioni algoritmo</DialogTitle>
             <DialogDescription>
-              Valgono per la prova e anche per Assegna sulla giornata vera. Il resto delle impostazioni di WASS resta com&apos;è.
+              Il massimo di viaggio vale per la prova e anche per Assegna sulla giornata vera. Checkout, check-in e triade restano i vincoli principali.
             </DialogDescription>
           </DialogHeader>
           <div className="min-h-0 flex-1 overflow-y-auto pr-1">

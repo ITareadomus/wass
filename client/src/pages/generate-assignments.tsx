@@ -771,6 +771,8 @@ export default function GenerateAssignments() {
   // Stati per pulsanti Assegna e Refresh Containers
   const [isAssigning, setIsAssigning] = useState(false);
   const [workloadDialogOpen, setWorkloadDialogOpen] = useState(false);
+  const [pendingWorkload, setPendingWorkload] = useState<WorkloadBalanceChoice | null>(null);
+  const [triadeBlockMessage, setTriadeBlockMessage] = useState<string | null>(null);
   const [isRefreshingContainers, setIsRefreshingContainers] = useState(false);
   const isRefreshingContainersRef = useRef(false);
   const tasksLoadSeqRef = useRef(0);
@@ -2924,8 +2926,9 @@ export default function GenerateAssignments() {
     }
   };
 
-  const startHousekeepingAssign = async (choice: WorkloadBalanceChoice) => {
+  const startHousekeepingAssign = async (choice: WorkloadBalanceChoice, ignoreTriade = false) => {
     setWorkloadDialogOpen(false);
+    setPendingWorkload(choice);
     try {
       setIsAssigning(true);
       const year = selectedDate.getFullYear();
@@ -2935,21 +2938,25 @@ export default function GenerateAssignments() {
       const response = await fetch("/api/optimizer/hypotheses", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ date: dateStr, scope: scopeValue, workload: choice }),
+        body: JSON.stringify({ date: dateStr, scope: scopeValue, workload: choice, ignoreTriade }),
       });
       const result = await response.json().catch(() => ({}));
+      if (response.status === 409 && result?.error === "TRIADE_INSUFFICIENT") {
+        setTriadeBlockMessage(result?.message || "Non ci sono abbastanza cleaner per rispettare la triade.");
+        return;
+      }
       if (!response.ok || !result?.success) {
         throw new Error(result?.message || result?.error || "Errore durante l'assegnazione");
       }
       const hypotheses = Array.isArray(result.hypotheses) ? result.hypotheses : [];
       if (hypotheses.length === 0) {
-        throw new Error("Nessuna ipotesi disponibile");
+        throw new Error("Nessuna assegnazione disponibile");
       }
       setHkHypotheses(hypotheses);
       setPreviewHypothesisId(hypotheses[0]?.summary?.id ?? null);
       toast({
-        title: "Ipotesi pronte",
-        description: "Confrontale in timeline e applica quella che preferisci.",
+        title: "Assegnazione pronta",
+        description: "Controllala in timeline e confermala se va bene.",
       });
     } catch (error) {
       toast({
@@ -3538,6 +3545,30 @@ export default function GenerateAssignments() {
           void startHousekeepingAssign(choice);
         }}
       />
+
+      <AlertDialog open={triadeBlockMessage != null} onOpenChange={(open) => { if (!open) setTriadeBlockMessage(null); }}>
+        <AlertDialogContent className="sm:max-w-md">
+          <AlertDialogHeader>
+            <AlertDialogTitle>Triade non rispettabile</AlertDialogTitle>
+            <AlertDialogDescription>
+              {triadeBlockMessage}
+              {" "}L'assegnazione non è partita. Puoi aggiungere cleaner del livello mancante, oppure ignorare la triade e assegnare comunque.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Annulla</AlertDialogCancel>
+            <AlertDialogAction
+              onClick={() => {
+                const choice = pendingWorkload;
+                setTriadeBlockMessage(null);
+                if (choice) void startHousekeepingAssign(choice, true);
+              }}
+            >
+              Ignora triade e assegna comunque
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
 
       <AlertDialog open={showAdamRefreshDialog} onOpenChange={setShowAdamRefreshDialog}>
         <AlertDialogContent className="sm:max-w-md">

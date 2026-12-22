@@ -363,7 +363,7 @@ export default function SystemSettings() {
           <div>
             <h1 className="text-3xl font-semibold tracking-tight">Impostazioni</h1>
             <p className="mt-1 text-sm text-muted-foreground">
-              L'assegnazione dei task usa questi vincoli. Si salvano nelle impostazioni già presenti, senza modifiche al database.
+              L'assegnazione rispetta checkout, check-in, triade e distanza. Il massimo di viaggio si cambia qui e vale sia per la prova sia per Assegna.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">

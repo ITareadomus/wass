@@ -24,16 +24,34 @@ function fromMinutes(workDate: string, value: number): Date {
   return new Date(Date.UTC(year, month - 1, day, hours, minutes, 0, 0));
 }
 
+function dateOnly(value: unknown): string {
+  if (value == null || value === "") return "";
+  if (value instanceof Date && !Number.isNaN(value.getTime())) return value.toISOString().slice(0, 10);
+  const match = String(value).match(/(\d{4}-\d{2}-\d{2})/);
+  return match ? match[1] : "";
+}
+
+function checkinDeadline(workDate: string, checkinDate: unknown, checkinTime: unknown): number | null {
+  const mins = toMinutes(checkinTime);
+  if (mins == null) return null;
+  const day = dateOnly(checkinDate);
+  if (day && day > workDate) return null;
+  return mins;
+}
+
+function coordOrNaN(value: unknown): number {
+  const n = Number(value);
+  return Number.isFinite(n) ? n : Number.NaN;
+}
+
 function isStickyAssignment(
   reasons: unknown,
   taskId: number,
   lockedTaskIds: Set<number>,
-  protectAdamPreassigned: boolean,
 ): boolean {
   if (lockedTaskIds.has(taskId)) return true;
   const list = Array.isArray(reasons) ? reasons : [];
-  if (list.includes("preassigned_enable_wass_readonly")) return true;
-  return protectAdamPreassigned && list.includes("preassigned_enable_wass");
+  return list.includes("preassigned_enable_wass_readonly") || list.includes("preassigned_enable_wass");
 }
 
 function mapPriority(value: unknown): BalancedPriority | null {
@@ -90,6 +108,7 @@ export async function runBalancedDay(
   settings: HkConstraintSettings,
   scope: AssignmentScope = "housekeeping",
   workloadChoice?: WorkloadBalanceChoice,
+  ignoreTriade = false,
 ) {
   const resolvedScope = normalizeAssignmentScope(scope);
   if (resolvedScope === "alg-test") {
@@ -103,7 +122,7 @@ export async function runBalancedDay(
   await createRun({
     runId,
     workDate,
-    algorithmVersion: "v3-balanced",
+    algorithmVersion: "v4-constrained",
     params: settings as never,
     status: "success",
   });
@@ -113,12 +132,10 @@ export async function runBalancedDay(
       pool.query(
         `
           SELECT task_id, logistic_code, client_id, operation_id, lat, lng, cleaning_time,
-                 checkin_time, checkout_time, premium, straordinaria, type_apt, priority
+                 checkin_time, checkout_time, checkin_date, premium, straordinaria, type_apt, priority
           FROM ${containersTableFor(resolvedScope)}
           WHERE work_date = $1
             AND ${assignmentScopeSql(resolvedScope)}
-            AND lat IS NOT NULL
-            AND lng IS NOT NULL
             AND NOT COALESCE(locked, false)
             AND task_id NOT IN (
               SELECT task_id FROM daily_task_locks
@@ -130,7 +147,7 @@ export async function runBalancedDay(
       pool.query(
         `
           SELECT cleaner_id, task_id, logistic_code, client_id, operation_id,
-                 lat, lng, cleaning_time, checkin_time, checkout_time,
+                 lat, lng, cleaning_time, checkin_time, checkout_time, checkin_date,
                  start_time, end_time,
                  premium, straordinaria, type_apt, priority, reasons
           FROM ${assignmentsTableFor(resolvedScope)}
@@ -175,7 +192,6 @@ export async function runBalancedDay(
         )
       : { rows: [] };
 
-    const protectAdamPreassigned = resolvedScope === "alg-test";
     const lockedTaskIds = new Set(
       lockedTaskRows.rows.map((row) => Number(row.task_id)).filter((id: number) => Number.isFinite(id) && id > 0),
     );
@@ -196,7 +212,7 @@ export async function runBalancedDay(
     for (const [taskId, row] of assignmentByTask) {
       const cleanerId = Number(row.cleaner_id);
       const onSelected = selectedSet.has(cleanerId);
-      const sticky = isStickyAssignment(row.reasons, taskId, lockedTaskIds, protectAdamPreassigned) || !onSelected || row.lat == null || row.lng == null;
+      const sticky = isStickyAssignment(row.reasons, taskId, lockedTaskIds) || !onSelected;
       if (sticky) {
         if (!onSelected) continue;
         const bucket = fixedByCleaner.get(cleanerId) ?? { count: 0, minutes: 0, blocks: [] };
@@ -224,7 +240,7 @@ export async function runBalancedDay(
         const taskId = Number(row.task_id);
         if (lockedTaskIds.has(taskId)) return false;
         const existing = assignmentByTask.get(taskId);
-        return !existing || !isStickyAssignment(existing.reasons, taskId, lockedTaskIds, protectAdamPreassigned);
+        return !existing || !isStickyAssignment(existing.reasons, taskId, lockedTaskIds);
       }),
       ...movableRows,
     ];
@@ -244,11 +260,11 @@ export async function runBalancedDay(
     const tasks: BalancedTask[] = freshRows.map((row) => ({
       taskId: Number(row.task_id),
       logisticCode: Number(row.logistic_code) || 0,
-      lat: Number(row.lat),
-      lng: Number(row.lng),
+      lat: coordOrNaN(row.lat),
+      lng: coordOrNaN(row.lng),
       cleaningMin: Number(row.cleaning_time) || 0,
       checkoutMin: toMinutes(row.checkout_time),
-      checkinMin: toMinutes(row.checkin_time),
+      checkinMin: checkinDeadline(workDate, row.checkin_date, row.checkin_time),
       priority: mapPriority(row.priority),
       triadeWeight: weights.taskWeight.get(Number(row.task_id)) ?? triadeWeightOrBase(null),
       premium: row.premium === true,
@@ -284,7 +300,18 @@ export async function runBalancedDay(
       apartmentTypes,
       formatore,
       priorityWindows,
+      ignoreTriade,
     });
+    if (solved.blocked) {
+      await updateRunStatus(runId, "failed", { error: solved.blocked.message, blocked: solved.blocked });
+      return {
+        status: "blocked" as const,
+        runId,
+        error: solved.blocked.message,
+        blocked: solved.blocked,
+        summary: { tasksAssigned: 0, tasksUnassigned: tasks.length },
+      };
+    }
     const logisticByTask = new Map(tasks.map((task) => [task.taskId, task.logisticCode]));
 
     for (const row of solved.assignments) {

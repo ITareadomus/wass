@@ -209,7 +209,7 @@ async function recalculateAffectedCleaners(
         priority: r.priority ?? null,
         reasons: (Array.isArray(r.reasons) ? r.reasons.map((reason: unknown) => String(reason)) : []).filter((reason: string) =>
           reason === "preassigned_enable_wass_readonly"
-          || (assignmentsTable === "alg_test_assignments" && reason === "preassigned_enable_wass"),
+          || reason === "preassigned_enable_wass",
         ),
         locked: r.locked === true,
       })),
@@ -220,7 +220,7 @@ async function recalculateAffectedCleaners(
           const reasons = Array.isArray(row.reasons) ? row.reasons.map((reason: unknown) => String(reason)) : [];
           return row.locked === true
             || reasons.includes("preassigned_enable_wass_readonly")
-            || (assignmentsTable === "alg_test_assignments" && reasons.includes("preassigned_enable_wass"));
+            || reasons.includes("preassigned_enable_wass");
         })
         .map((row: any) => Number(row.task_id))
         .filter((id: number) => Number.isFinite(id)),
@@ -1081,7 +1081,7 @@ export async function applyOptimizerToProduction(
           AND ${assignmentScopeSql(resolvedScope, "a.scope")}
           AND a.cleaner_id IS DISTINCT FROM oa.cleaner_id
           AND NOT ('preassigned_enable_wass_readonly' = ANY (COALESCE(a.reasons, ARRAY[]::text[])))
-          ${resolvedScope === "alg-test" ? "AND NOT ('preassigned_enable_wass' = ANY (COALESCE(a.reasons, ARRAY[]::text[])))" : ""}
+          AND NOT ('preassigned_enable_wass' = ANY (COALESCE(a.reasons, ARRAY[]::text[])))
           AND a.task_id NOT IN (
             SELECT task_id FROM daily_task_locks
             WHERE work_date = $2 AND locked = true
@@ -1104,7 +1104,7 @@ export async function applyOptimizerToProduction(
           AND a.task_id = oa.task_id
           AND a.cleaner_id IS DISTINCT FROM oa.cleaner_id
           AND NOT ('preassigned_enable_wass_readonly' = ANY (COALESCE(a.reasons, ARRAY[]::text[])))
-          ${resolvedScope === "alg-test" ? "AND NOT ('preassigned_enable_wass' = ANY (COALESCE(a.reasons, ARRAY[]::text[])))" : ""}
+          AND NOT ('preassigned_enable_wass' = ANY (COALESCE(a.reasons, ARRAY[]::text[])))
           AND a.task_id NOT IN (
             SELECT task_id FROM daily_task_locks
             WHERE work_date = $2 AND locked = true
@@ -1156,11 +1156,7 @@ export async function applyOptimizerToProduction(
 
     if (violations.length > 0) {
       const msg = formatCheckinViolationsMessage(violations);
-      console.warn(`[applyToProduction] Checkin violations detected, rolling back: ${msg}`);
-      await client.query('ROLLBACK');
-      result.success = false;
-      result.error = msg;
-      return result;
+      console.warn(`[applyToProduction] Check-in oltre orario, assegnazione comunque salvata: ${msg}`);
     }
 
     // La prova non scrive lo storico della giornata ufficiale.

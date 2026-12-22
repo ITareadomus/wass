@@ -30,9 +30,9 @@ export function HkHypothesisSwitcher({
     >
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0 flex-1">
-          <p className="text-sm font-semibold text-foreground">Anteprima assegnazioni</p>
+          <p className="text-sm font-semibold text-foreground">Anteprima assegnazione</p>
           <p className="text-xs text-muted-foreground">
-            Cambia ipotesi per vederla in timeline. Non è ancora salvata.
+            Controlla la timeline. Non è ancora salvata. I task preassegnati restano dove sono.
           </p>
         </div>
         <div className="flex shrink-0 flex-wrap items-center gap-2">
@@ -53,7 +53,7 @@ export function HkHypothesisSwitcher({
             onClick={() => onApply(selected)}
             data-testid="button-apply-hk-hypothesis"
           >
-            {busy ? "Applico..." : "Conferma ipotesi"}
+            {busy ? "Applico..." : "Conferma assegnazione"}
           </Button>
         </div>
       </div>

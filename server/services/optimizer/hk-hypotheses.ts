@@ -1,18 +1,22 @@
 import pool from "../../../shared/pg-db";
-import {
-  HK_HYPOTHESIS_PROFILES,
-  type HkHypothesisAssignment,
-  type HkHypothesisPickerItem,
-} from "../../../shared/hk-assignment-hypotheses";
-import {
-  HK_CONSTRAINT_PRESETS,
-  sameHkConstraintSettings,
-  type HkNamedProfile,
-} from "../../../shared/hk-constraint-settings";
-import { loadHkProfileLibrary } from "./load-hk-constraints";
+import type { HkHypothesisAssignment, HkHypothesisPickerItem } from "../../../shared/hk-assignment-hypotheses";
+import type { TriadeShortage } from "../../../shared/balanced-assignment";
+import { loadHkConstraintSettings } from "./load-hk-constraints";
 import { runBalancedDay } from "./runBalancedDay";
 import type { AssignmentScope } from "../../../shared/assignment-scope";
 import type { WorkloadBalanceChoice } from "../../../shared/workload-balance-choice";
+
+export class AssignmentBlockedError extends Error {
+  code: "TRIADE_INSUFFICIENT" | "NO_CLEANERS";
+  shortages: TriadeShortage[];
+
+  constructor(code: "TRIADE_INSUFFICIENT" | "NO_CLEANERS", message: string, shortages: TriadeShortage[] = []) {
+    super(message);
+    this.name = "AssignmentBlockedError";
+    this.code = code;
+    this.shortages = shortages;
+  }
+}
 
 async function loadHypothesisAssignments(runId: string): Promise<{
   assignments: HkHypothesisAssignment[];
@@ -47,41 +51,36 @@ async function loadHypothesisAssignments(runId: string): Promise<{
   return { assignments, totalTravelMin };
 }
 
-function descriptionFor(profile: HkNamedProfile): string {
-  if (profile.builtin) {
-    const preset = HK_CONSTRAINT_PRESETS[profile.builtin];
-    const stock = HK_HYPOTHESIS_PROFILES.find((item) => item.id === profile.builtin);
-    if (stock && sameHkConstraintSettings(profile.settings, preset)) return stock.description;
-  }
-  return "Profilo salvato nelle impostazioni.";
-}
-
 export async function runHkAssignmentHypotheses(
   workDate: string,
   scope: AssignmentScope = "housekeeping",
   workloadChoice?: WorkloadBalanceChoice,
+  ignoreTriade = false,
 ): Promise<HkHypothesisPickerItem[]> {
-  const library = await loadHkProfileLibrary();
-  const hypotheses: HkHypothesisPickerItem[] = [];
-  for (const profile of library.profiles) {
-    console.log(`[hk-hypotheses] Calcolo ipotesi ${profile.name} per ${workDate} (${scope})`);
-    const result = await runBalancedDay(workDate, profile.settings, scope, workloadChoice);
-    if (result.status === "failed") {
-      throw new Error(result.error || `Ipotesi ${profile.name} non calcolata`);
-    }
-    const loaded = await loadHypothesisAssignments(result.runId);
-    hypotheses.push({
+  const settings = await loadHkConstraintSettings();
+  console.log(`[hk-hypotheses] Calcolo assegnazione per ${workDate} (${scope})${ignoreTriade ? ", triade ignorata" : ""}`);
+  const result = await runBalancedDay(workDate, settings, scope, workloadChoice, ignoreTriade);
+  if (result.status === "blocked") {
+    throw new AssignmentBlockedError(result.blocked.code, result.blocked.message, result.blocked.shortages);
+  }
+  if (result.status === "failed") {
+    throw new Error(result.error || "Assegnazione non calcolata");
+  }
+  const loaded = await loadHypothesisAssignments(result.runId);
+  return [
+    {
       summary: {
-        id: profile.id,
-        title: profile.name,
-        description: descriptionFor(profile),
+        id: "assegnazione",
+        title: ignoreTriade ? "Assegnazione senza triade" : "Assegnazione",
+        description: ignoreTriade
+          ? "Tutti gli appartamenti sono assegnati. La triade è stata ignorata su tua richiesta. Restano prima checkout e check-in, poi la distanza."
+          : "Tutti gli appartamenti sono assegnati. Prima checkout e check-in, poi triade, poi distanza. Il carico segue le ore scelte prima.",
         assignedTaskCount: result.summary.tasksAssigned,
         droppedTaskCount: result.summary.tasksUnassigned,
         totalTravelMin: Math.round(loaded.totalTravelMin),
       },
       runId: result.runId,
       assignments: loaded.assignments,
-    });
-  }
-  return hypotheses;
+    },
+  ];
 }

@@ -2288,7 +2288,7 @@ const buildBracePath = (x1: number, x2: number, yTop = 4, yBottom = 20) => {
 
       toast({
         title: "Reset completato",
-        description: "Timeline svuotata, task tornate nei containers",
+        description: "I task non preassegnati sono tornati nei contenitori. I preassegnati restano sul cleaner.",
         variant: "success",
       });
     } catch (error: any) {
@@ -4881,7 +4881,7 @@ const buildBracePath = (x1: number, x2: number, yTop = 4, yBottom = 20) => {
             </AlertDialogTitle>
             <AlertDialogDescription>
               <p className="text-base text-foreground font-semibold mb-3">
-                Tutte le task assegnate nella timeline verranno riportate nei containers originali (Early Out, High Priority, Low Priority).
+                I task assegnati tornano nei contenitori. I preassegnati restano sul cleaner, anche nella prova algoritmo.
               </p>
               <p className="text-sm text-muted-foreground">
                 Sei sicuro di voler procedere? Questa azione è irreversibile.

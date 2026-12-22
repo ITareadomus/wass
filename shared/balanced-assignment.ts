@@ -1,14 +1,4 @@
-import {
-  constraintOrderOf,
-  formatoreTriadeViolated,
-  type ConstraintMode,
-  type HkConstraintRankId,
-  type HkConstraintSettings,
-} from "./hk-constraint-settings";
-
-/** Posti normali per cleaner. Un quinto si apre solo se con 4 i task non entrano. */
-export const BALANCED_BASE_TASKS = 4;
-export const BALANCED_EXTRA_TASKS = 5;
+import type { HkConstraintSettings } from "./hk-constraint-settings";
 
 export interface BalancedApartmentTypes {
   standard_apt: string[];
@@ -70,6 +60,8 @@ export interface BalancedInput {
   apartmentTypes: BalancedApartmentTypes;
   formatore: BalancedFormatoreRules | null;
   priorityWindows: Record<BalancedPriority, BalancedPriorityWindow> | null;
+  /** Solo dopo che l'utente ha visto che la triade non è rispettabile. */
+  ignoreTriade?: boolean;
 }
 
 export interface BalancedAssignmentRow {
@@ -88,19 +80,40 @@ export interface BalancedUnassigned {
   reason: string;
 }
 
+export interface TriadeShortage {
+  level: number;
+  apartments: number;
+  cleaners: number;
+  capacity: number;
+}
+
+export interface BalancedBlocked {
+  code: "TRIADE_INSUFFICIENT" | "NO_CLEANERS";
+  message: string;
+  shortages: TriadeShortage[];
+}
+
 export interface BalancedResult {
   assignments: BalancedAssignmentRow[];
   unassigned: BalancedUnassigned[];
-  /** Cleaner che hanno ricevuto il quinto task. */
   fifthTaskCleaners: number;
+  blocked?: BalancedBlocked;
+  windowViolationMin: number;
+  triadeViolations: number;
+  travelOverflowMin: number;
+  totalTravelMin: number;
+}
+
+interface Stop {
+  lat: number;
+  lng: number;
 }
 
 interface CleanerEval {
   cleanerId: number;
-  /** Costo obbligatorio, nello stesso ordine di constraintOrder. */
-  hard: number[];
-  /** Costo preferibile, nello stesso ordine di constraintOrder. */
-  soft: number[];
+  windowMin: number;
+  triadeCount: number;
+  overflowMin: number;
   travel: number;
   load: number;
   count: number;
@@ -108,13 +121,24 @@ interface CleanerEval {
 }
 
 interface SolutionScore {
-  fifths: number;
-  hard: number[];
-  soft: number[];
+  unassigned: number;
+  windowMin: number;
+  triadeCount: number;
+  overflowMin: number;
   travel: number;
+  workload: number;
 }
 
-function travelMinutes(a: { lat: number; lng: number }, b: { lat: number; lng: number }): number {
+const DEFAULT_TRAVEL_MAX = 45;
+const MISSING_COORD_TRAVEL = 12;
+
+function hasCoords(point: { lat: number; lng: number } | null | undefined): point is Stop {
+  return !!point && Number.isFinite(point.lat) && Number.isFinite(point.lng);
+}
+
+function travelMinutes(a: Stop | null, b: Stop | null): number {
+  if (!a || !b) return 0;
+  if (!hasCoords(a) || !hasCoords(b)) return MISSING_COORD_TRAVEL;
   const meters = haversineMeters(a.lat, a.lng, b.lat, b.lng);
   const distReale = (meters / 1000) * 1.5;
   let moving = distReale * 5;
@@ -133,59 +157,206 @@ function haversineMeters(lat1: number, lng1: number, lat2: number, lng2: number)
   return 2 * r * Math.asin(Math.min(1, Math.sqrt(h)));
 }
 
-function blankCosts(settings: HkConstraintSettings): { hard: number[]; soft: number[] } {
-  const length = constraintOrderOf(settings.constraintOrder).length;
-  return { hard: Array(length).fill(0), soft: Array(length).fill(0) };
+function travelMaxOf(settings: HkConstraintSettings): number {
+  const value = Number(settings.travelHardMaxMin);
+  return Number.isFinite(value) && value > 0 ? value : DEFAULT_TRAVEL_MAX;
 }
 
-function addRankCost(
-  hard: number[],
-  soft: number[],
-  order: readonly HkConstraintRankId[],
-  id: HkConstraintRankId,
-  mode: ConstraintMode,
-  amount: number,
-) {
-  if (mode === "off" || !(amount > 0)) return;
-  const index = order.indexOf(id);
-  if (index < 0) return;
-  if (mode === "hard") hard[index] += amount;
-  else soft[index] += amount;
+function cleanerCanTake(cleaner: BalancedCleaner, task: BalancedTask, ignoreTriade: boolean): boolean {
+  if (ignoreTriade) return true;
+  return cleaner.triadeWeight >= task.triadeWeight;
 }
 
-function compareLists(a: number[], b: number[]): number {
-  const length = Math.max(a.length, b.length);
-  for (let index = 0; index < length; index++) {
-    const delta = (a[index] ?? 0) - (b[index] ?? 0);
-    if (delta !== 0) return delta;
+function slackOf(task: BalancedTask): number {
+  const ready = task.checkoutMin ?? 0;
+  const due = task.checkinMin ?? 24 * 60;
+  return due - ready - Math.max(0, task.cleaningMin);
+}
+
+function compareTasks(a: BalancedTask, b: BalancedTask): number {
+  const slack = slackOf(a) - slackOf(b);
+  if (slack !== 0) return slack;
+  if (b.triadeWeight !== a.triadeWeight) return b.triadeWeight - a.triadeWeight;
+  const aDue = a.checkinMin ?? 24 * 60;
+  const bDue = b.checkinMin ?? 24 * 60;
+  if (aDue !== bDue) return aDue - bDue;
+  if (b.cleaningMin !== a.cleaningMin) return b.cleaningMin - a.cleaningMin;
+  return a.taskId - b.taskId;
+}
+
+function compareScore(a: SolutionScore, b: SolutionScore): number {
+  if (a.unassigned !== b.unassigned) return a.unassigned - b.unassigned;
+  if (a.windowMin !== b.windowMin) return a.windowMin - b.windowMin;
+  if (a.triadeCount !== b.triadeCount) return a.triadeCount - b.triadeCount;
+  if (a.overflowMin !== b.overflowMin) return a.overflowMin - b.overflowMin;
+  if (a.travel !== b.travel) return a.travel - b.travel;
+  return a.workload - b.workload;
+}
+
+function compareEval(a: CleanerEval, b: CleanerEval): number {
+  if (a.windowMin !== b.windowMin) return a.windowMin - b.windowMin;
+  if (a.triadeCount !== b.triadeCount) return a.triadeCount - b.triadeCount;
+  if (a.overflowMin !== b.overflowMin) return a.overflowMin - b.overflowMin;
+  if (a.travel !== b.travel) return a.travel - b.travel;
+  return a.load - b.load;
+}
+
+function averageCleaning(input: BalancedInput): number {
+  if (input.cleaners.length === 0) return 0;
+  const fixed = input.cleaners.reduce((sum, cleaner) => sum + cleaner.fixedWorkMin, 0);
+  const fresh = input.tasks.reduce((sum, task) => sum + task.cleaningMin, 0);
+  return (fixed + fresh) / input.cleaners.length;
+}
+
+function targetMinutes(cleaner: BalancedCleaner, shared: number): number {
+  return cleaner.targetMin != null && cleaner.targetMin > 0 ? cleaner.targetMin : shared;
+}
+
+function freeMinutes(cleaner: BalancedCleaner): number {
+  const shift = Math.max(0, cleaner.endMin - cleaner.startMin);
+  const occupied = (cleaner.fixedBlocks ?? []).reduce((sum, block) => sum + Math.max(0, block.endMin - block.startMin), 0);
+  return Math.max(0, shift - occupied);
+}
+
+function optimisticCapacity(cleaner: BalancedCleaner, avgCleaning: number): number {
+  const perTask = Math.max(25, avgCleaning);
+  return Math.max(0, Math.floor(freeMinutes(cleaner) / perTask));
+}
+
+export function triadeShortages(tasks: BalancedTask[], cleaners: BalancedCleaner[]): TriadeShortage[] {
+  if (tasks.length === 0) return [];
+  const shortages: TriadeShortage[] = [];
+  const levels = [3, 2, 1];
+  for (const level of levels) {
+    const needing = tasks.filter((task) => task.triadeWeight >= level);
+    if (needing.length === 0) continue;
+    const able = cleaners.filter((cleaner) => cleaner.triadeWeight >= level);
+    const avg = needing.reduce((sum, task) => sum + Math.max(0, task.cleaningMin), 0) / needing.length;
+    const capacity = able.reduce((sum, cleaner) => sum + optimisticCapacity(cleaner, avg), 0);
+    if (able.length === 0 || needing.length > capacity) {
+      shortages.push({
+        level,
+        apartments: needing.length,
+        cleaners: able.length,
+        capacity,
+      });
+    }
   }
-  return 0;
-}
-
-function capsByCleaner(cleaners: BalancedCleaner[], taskCount: number, mode: ConstraintMode): Map<number, number> {
-  const caps = new Map<number, number>();
-  if (mode === "off") {
-    for (const cleaner of cleaners) caps.set(cleaner.cleanerId, taskCount);
-    return caps;
+  const uncovered = tasks.filter((task) => !cleaners.some((cleaner) => cleaner.triadeWeight >= task.triadeWeight));
+  if (uncovered.length > 0 && shortages.length === 0) {
+    const level = Math.max(...uncovered.map((task) => task.triadeWeight));
+    shortages.push({
+      level,
+      apartments: uncovered.length,
+      cleaners: 0,
+      capacity: 0,
+    });
   }
-  const roomAt = (limit: number) =>
-    cleaners.reduce((sum, cleaner) => sum + Math.max(0, limit - cleaner.fixedCount), 0);
-  const limit = taskCount <= roomAt(BALANCED_BASE_TASKS) ? BALANCED_BASE_TASKS : BALANCED_EXTRA_TASKS;
-  for (const cleaner of cleaners) caps.set(cleaner.cleanerId, Math.max(0, limit - cleaner.fixedCount));
-  return caps;
+  return shortages;
 }
 
-function permutations<T>(items: T[]): T[][] {
-  if (items.length <= 1) return [items.slice()];
-  const out: T[][] = [];
-  for (let i = 0; i < items.length; i++) {
-    const rest = items.slice(0, i).concat(items.slice(i + 1));
-    for (const tail of permutations(rest)) out.push([items[i], ...tail]);
+function shortageMessage(shortages: TriadeShortage[]): string {
+  const parts = shortages.map((row) => {
+    if (row.cleaners === 0) {
+      return `livello ${row.level}: ${row.apartments} appartamenti e nessun cleaner di livello sufficiente`;
+    }
+    return `livello ${row.level}: ${row.apartments} appartamenti, ${row.cleaners} cleaner, capienza stimata ${row.capacity}`;
+  });
+  return `Assegnazione non avviata: non ci sono abbastanza cleaner per rispettare la triade. ${parts.join(". ")}.`;
+}
+
+function simulateOrder(
+  cleaner: BalancedCleaner,
+  order: BalancedTask[],
+  travelMax: number,
+  ignoreTriade: boolean,
+): CleanerEval {
+  const rows: BalancedAssignmentRow[] = [];
+  let windowMin = 0;
+  let triadeCount = 0;
+  let overflowMin = 0;
+  let travelSum = 0;
+  let cleaning = 0;
+  let cursor = cleaner.anchor?.endMin ?? cleaner.startMin;
+  let prev: Stop | null = cleaner.anchor ? { lat: cleaner.anchor.lat, lng: cleaner.anchor.lng } : null;
+  const fixedBlocks = [...(cleaner.fixedBlocks ?? [])].sort((a, b) => a.startMin - b.startMin);
+
+  for (const task of order) {
+    if (cleaner.triadeWeight < task.triadeWeight) triadeCount += 1;
+    let from: Stop | null = prev;
+    const place = (fromPoint: Stop | null, afterMin: number) => {
+      const leg = fromPoint ? travelMinutes(fromPoint, task) : 0;
+      const arrival = afterMin + leg;
+      let start = arrival;
+      if (task.checkoutMin != null && arrival < task.checkoutMin) start = task.checkoutMin;
+      let end = start + task.cleaningMin;
+      if (task.checkinMin != null && end > task.checkinMin && task.checkoutMin != null) {
+        const earliest = Math.max(arrival, task.checkoutMin);
+        const earliestEnd = earliest + task.cleaningMin;
+        if (earliestEnd > task.checkinMin && arrival < task.checkoutMin) {
+          const lateIfWait = earliestEnd - task.checkinMin;
+          const earlyIfSkip = task.checkoutMin - arrival;
+          if (lateIfWait <= earlyIfSkip) {
+            start = earliest;
+            end = earliestEnd;
+          }
+        }
+      }
+      return { leg, start, end, arrival };
+    };
+
+    let placed = place(from, cursor);
+    for (let guard = 0; guard < fixedBlocks.length + 1; guard += 1) {
+      const hit = fixedBlocks.find((block) => placed.start < block.endMin && placed.end > block.startMin);
+      if (!hit) break;
+      from = { lat: hit.lat, lng: hit.lng };
+      placed = place(from, hit.endMin);
+    }
+
+    const codes: string[] = [];
+    if (task.checkoutMin != null && placed.start < task.checkoutMin) {
+      windowMin += task.checkoutMin - placed.start;
+      codes.push("CHECKOUT");
+    }
+    if (task.checkinMin != null && placed.end > task.checkinMin) {
+      windowMin += placed.end - task.checkinMin;
+      codes.push("CHECKIN");
+    }
+    if (placed.leg > travelMax) {
+      overflowMin += placed.leg - travelMax;
+      codes.push("TRAVEL_MAX");
+    }
+    if (!cleanerCanTake(cleaner, task, false) && ignoreTriade) codes.push("TRIADE_CEILING");
+
+    travelSum += placed.leg;
+    cleaning += task.cleaningMin;
+    rows.push({
+      taskId: task.taskId,
+      cleanerId: cleaner.cleanerId,
+      sequence: rows.length + 1,
+      startMin: placed.start,
+      endMin: placed.end,
+      travelMin: placed.leg,
+      priority: task.priority,
+      violations: codes,
+    });
+    cursor = placed.end;
+    prev = hasCoords(task) ? { lat: task.lat, lng: task.lng } : prev;
   }
-  return out;
+
+  return {
+    cleanerId: cleaner.cleanerId,
+    windowMin,
+    triadeCount,
+    overflowMin,
+    travel: travelSum,
+    load: cleaner.fixedWorkMin + cleaning,
+    count: order.length,
+    rows,
+  };
 }
 
-function nearestOrder(tasks: BalancedTask[], origin: { lat: number; lng: number } | null): BalancedTask[] {
+function nearestOrder(tasks: BalancedTask[], origin: Stop | null): BalancedTask[] {
   const left = tasks.slice();
   const ordered: BalancedTask[] = [];
   let cursor = origin;
@@ -201,451 +372,181 @@ function nearestOrder(tasks: BalancedTask[], origin: { lat: number; lng: number 
     }
     const next = left.splice(best, 1)[0];
     ordered.push(next);
-    cursor = next;
+    cursor = hasCoords(next) ? { lat: next.lat, lng: next.lng } : cursor;
   }
   return ordered;
 }
 
-function orderCandidates(tasks: BalancedTask[], anchor: BalancedCleaner["anchor"]): BalancedTask[][] {
-  if (tasks.length <= BALANCED_EXTRA_TASKS) return permutations(tasks);
-  const byWindow = tasks.slice().sort((a, b) => {
+function windowOrder(tasks: BalancedTask[]): BalancedTask[] {
+  return tasks.slice().sort((a, b) => {
     const aKey = a.checkinMin ?? a.checkoutMin ?? 24 * 60;
     const bKey = b.checkinMin ?? b.checkoutMin ?? 24 * 60;
     if (aKey !== bKey) return aKey - bKey;
+    const aOut = a.checkoutMin ?? 0;
+    const bOut = b.checkoutMin ?? 0;
+    if (aOut !== bOut) return aOut - bOut;
     return a.taskId - b.taskId;
   });
-  const origin = anchor ? { lat: anchor.lat, lng: anchor.lng } : null;
-  return [byWindow, nearestOrder(tasks, origin)];
 }
 
-function pairViolations(
-  cleaner: BalancedCleaner,
-  task: BalancedTask,
-  input: BalancedInput,
-  order: readonly HkConstraintRankId[],
-): { hard: number[]; soft: number[]; codes: string[] } {
-  const settings = input.settings;
-  const cost = blankCosts(settings);
-  const codes: string[] = [];
-  const cleanerLevel = cleaner.triadeWeight;
-  const taskLevel = task.triadeWeight;
-  const formatore = String(cleaner.role || "").toLowerCase().includes("formatore");
-  if (formatore && settings.formatoreTriade !== "off" && formatoreTriadeViolated(settings, taskLevel)) {
-    addRankCost(cost.hard, cost.soft, order, "formatoreTriade", settings.formatoreTriade, 1);
-    codes.push("FORMATORE_TRIADE");
-  }
-  const violated = !formatore && cleanerLevel < taskLevel;
-  if (violated && settings.triadeCeiling !== "off") {
-    addRankCost(
-      cost.hard,
-      cost.soft,
-      order,
-      "triadeCeiling",
-      settings.triadeCeiling,
-      Math.max(1, taskLevel - cleanerLevel),
-    );
-    codes.push("TRIADE_CEILING");
-  }
-  return { ...cost, codes };
-}
-
-/** Tetto triade obbligatorio: un cleaner di livello più basso non riceve il task. */
-function triadeCeilingBlocks(cleaner: BalancedCleaner, task: BalancedTask, input: BalancedInput): boolean {
-  if (input.settings.triadeCeiling !== "hard") return false;
-  const formatore = String(cleaner.role || "").toLowerCase().includes("formatore");
-  if (formatore) return false;
-  return cleaner.triadeWeight < task.triadeWeight;
-}
-
-function routeShapeViolations(
-  legs: number[],
-  settings: HkConstraintSettings,
-  order: readonly HkConstraintRankId[],
-): { hard: number[]; soft: number[]; codes: string[] } {
-  const cost = blankCosts(settings);
-  const codes: string[] = [];
-  if (settings.travel !== "off") {
-    const overflow = legs.reduce((sum, leg) => sum + Math.max(0, leg - settings.travelHardMaxMin), 0);
-    if (overflow > 0) {
-      addRankCost(cost.hard, cost.soft, order, "travel", settings.travel, overflow);
-      codes.push("TRAVEL_MAX");
-    }
-  }
-  return { ...cost, codes };
-}
-
-function addLists(target: number[], extra: number[]) {
-  for (let index = 0; index < extra.length; index++) target[index] = (target[index] ?? 0) + (extra[index] ?? 0);
-}
-
-/** Il check-in vince sul checkout solo se è più forte, o se è alla pari e sta più in alto nella lista. */
-function checkinBeatsCheckout(settings: HkConstraintSettings): boolean {
-  if (settings.checkin === "off") return false;
-  if (settings.checkout === "off") return true;
-  const checkinHard = settings.checkin === "hard";
-  const checkoutHard = settings.checkout === "hard";
-  if (checkinHard !== checkoutHard) return checkinHard;
-  const order = constraintOrderOf(settings.constraintOrder);
-  return order.indexOf("checkin") < order.indexOf("checkout");
-}
-
-function simulateOrder(
+function twoOpt(
   cleaner: BalancedCleaner,
   order: BalancedTask[],
-  input: BalancedInput,
-): CleanerEval {
-  const settings = input.settings;
-  const rank = constraintOrderOf(settings.constraintOrder);
-  const rows: BalancedAssignmentRow[] = [];
-  const costs = blankCosts(settings);
-  let travelSum = 0;
-  let cleaning = 0;
-  let cursor = cleaner.anchor?.endMin ?? cleaner.startMin;
-  let prev: { lat: number; lng: number } | null = cleaner.anchor ? { lat: cleaner.anchor.lat, lng: cleaner.anchor.lng } : null;
-  const legs: number[] = [];
-  const checkinFirst = checkinBeatsCheckout(settings);
-  const fixedBlocks = [...(cleaner.fixedBlocks ?? [])].sort((a, b) => a.startMin - b.startMin);
-
-  for (const task of order) {
-    const pair = pairViolations(cleaner, task, input, rank);
-    addLists(costs.hard, pair.hard);
-    addLists(costs.soft, pair.soft);
-    let travel = prev ? travelMinutes(prev, task) : 0;
-    let from: { lat: number; lng: number } | null = prev;
-    const place = (fromPoint: { lat: number; lng: number } | null, afterMin: number) => {
-      const leg = fromPoint ? travelMinutes(fromPoint, task) : 0;
-      const arrival = afterMin + leg;
-      let start = arrival;
-      if (settings.checkout !== "off" && task.checkoutMin != null && arrival < task.checkoutMin) {
-        const waited = task.checkoutMin;
-        const missesIfWait = task.checkinMin != null && waited + task.cleaningMin > task.checkinMin;
-        if (!(missesIfWait && checkinFirst)) start = waited;
+  travelMax: number,
+  ignoreTriade: boolean,
+): { order: BalancedTask[]; eval: CleanerEval } {
+  let bestOrder = order.slice();
+  let bestEval = simulateOrder(cleaner, bestOrder, travelMax, ignoreTriade);
+  if (bestOrder.length < 3) return { order: bestOrder, eval: bestEval };
+  let improved = true;
+  let guard = 0;
+  while (improved && guard < 8) {
+    improved = false;
+    guard += 1;
+    for (let i = 0; i < bestOrder.length - 1; i++) {
+      for (let j = i + 1; j < bestOrder.length; j++) {
+        const next = bestOrder.slice(0, i).concat(bestOrder.slice(i, j + 1).reverse(), bestOrder.slice(j + 1));
+        const trial = simulateOrder(cleaner, next, travelMax, ignoreTriade);
+        if (compareEval(trial, bestEval) < 0) {
+          bestOrder = next;
+          bestEval = trial;
+          improved = true;
+        }
       }
-      return { leg, start, end: start + task.cleaningMin };
-    };
-    let placed = place(from, cursor);
-    for (let guard = 0; guard < fixedBlocks.length + 1; guard += 1) {
-      const hit = fixedBlocks.find((block) => placed.start < block.endMin && placed.end > block.startMin);
-      if (!hit) break;
-      from = hit;
-      placed = place(hit, hit.endMin);
     }
-    travel = placed.leg;
-    const start = placed.start;
-    const end = placed.end;
-    const arrival = cursor + (prev ? travelMinutes(prev, task) : 0);
-    let checkoutEarly = 0;
-    if (settings.checkout !== "off" && task.checkoutMin != null && arrival < task.checkoutMin && start < task.checkoutMin) {
-      checkoutEarly = task.checkoutMin - arrival;
-    }
-    legs.push(travel);
-    travelSum += travel;
-    cleaning += task.cleaningMin;
-    const codes = pair.codes.slice();
-    if (checkoutEarly > 0) {
-      addRankCost(costs.hard, costs.soft, rank, "checkout", settings.checkout, checkoutEarly);
-      codes.push("CHECKOUT");
-    }
-    const late = task.checkinMin != null && end > task.checkinMin ? end - task.checkinMin : 0;
-    if (late > 0 && settings.checkin !== "off") {
-      addRankCost(costs.hard, costs.soft, rank, "checkin", settings.checkin, late);
-      codes.push("CHECKIN");
-    }
-
-    rows.push({
-      taskId: task.taskId,
-      cleanerId: cleaner.cleanerId,
-      sequence: rows.length + 1,
-      startMin: start,
-      endMin: end,
-      travelMin: travel,
-      priority: task.priority,
-      violations: codes,
-    });
-    cursor = end;
-    prev = task;
   }
-
-  const shape = routeShapeViolations(legs, settings, rank);
-  addLists(costs.hard, shape.hard);
-  addLists(costs.soft, shape.soft);
-  if (shape.codes.length > 0 && rows.length > 0) {
-    rows[0] = { ...rows[0], violations: [...rows[0].violations, ...shape.codes] };
-  }
-
-  const load = cleaner.fixedWorkMin + cleaning;
-  return {
-    cleanerId: cleaner.cleanerId,
-    hard: costs.hard,
-    soft: costs.soft,
-    travel: travelSum,
-    load,
-    count: order.length,
-    rows,
-  };
+  return { order: bestOrder, eval: bestEval };
 }
 
-function averageCleaning(input: BalancedInput): number {
-  if (input.cleaners.length === 0) return 0;
-  const fixed = input.cleaners.reduce((sum, cleaner) => sum + cleaner.fixedWorkMin, 0);
-  const fresh = input.tasks.reduce((sum, task) => sum + task.cleaningMin, 0);
-  return (fixed + fresh) / input.cleaners.length;
-}
-
-function bestOrder(cleaner: BalancedCleaner, tasks: BalancedTask[], input: BalancedInput): CleanerEval {
+function bestOrder(
+  cleaner: BalancedCleaner,
+  tasks: BalancedTask[],
+  travelMax: number,
+  ignoreTriade: boolean,
+): CleanerEval {
   if (tasks.length === 0) {
-    const costs = blankCosts(input.settings);
     return {
       cleanerId: cleaner.cleanerId,
-      hard: costs.hard,
-      soft: costs.soft,
+      windowMin: 0,
+      triadeCount: 0,
+      overflowMin: 0,
       travel: 0,
       load: cleaner.fixedWorkMin,
       count: 0,
       rows: [],
     };
   }
+  const origin = cleaner.anchor ? { lat: cleaner.anchor.lat, lng: cleaner.anchor.lng } : null;
+  const candidates = [windowOrder(tasks), nearestOrder(tasks, origin), tasks.slice()];
   let best: CleanerEval | null = null;
-  for (const order of orderCandidates(tasks, cleaner.anchor)) {
-    const trial = simulateOrder(cleaner, order, input);
-    if (!best || compareEval(trial, best) < 0) best = trial;
+  for (const candidate of candidates) {
+    const improved = twoOpt(cleaner, candidate, travelMax, ignoreTriade);
+    if (!best || compareEval(improved.eval, best) < 0) best = improved.eval;
   }
   return best!;
 }
 
-function compareEval(a: CleanerEval, b: CleanerEval): number {
-  const hard = compareLists(a.hard, b.hard);
-  if (hard !== 0) return hard;
-  const soft = compareLists(a.soft, b.soft);
-  if (soft !== 0) return soft;
-  return a.travel - b.travel;
-}
-
-function betterScore(a: SolutionScore, b: SolutionScore): boolean {
-  if (a.fifths !== b.fifths) return a.fifths < b.fifths;
-  const hard = compareLists(a.hard, b.hard);
-  if (hard !== 0) return hard < 0;
-  const soft = compareLists(a.soft, b.soft);
-  if (soft !== 0) return soft < 0;
-  return a.travel < b.travel;
-}
-
-function withWorkload(item: CleanerEval, settings: HkConstraintSettings, target: number): { hard: number[]; soft: number[] } {
-  const hard = item.hard.slice();
-  const soft = item.soft.slice();
-  const index = constraintOrderOf(settings.constraintOrder).indexOf("workloadBalance");
-  if (index < 0 || settings.workloadBalance === "off") return { hard, soft };
-  const gap = hourGap(item.load, target);
-  if (settings.workloadBalance === "hard") hard[index] += gap.over;
-  else soft[index] += gap.over * 10_000 + gap.under;
-  return { hard, soft };
-}
-
-function scoreOf(
-  evals: CleanerEval[],
-  settings: HkConstraintSettings,
-  travelMatters: boolean,
-  targetOf: (cleanerId: number) => number,
-): SolutionScore {
-  let fifths = 0;
-  let travel = 0;
-  const hard: number[] = [];
-  const soft: number[] = [];
-  for (const item of evals) {
-    const costs = withWorkload(item, settings, targetOf(item.cleanerId));
-    addLists(hard, costs.hard);
-    addLists(soft, costs.soft);
-    travel += travelMatters ? item.travel : 0;
-    if (item.count > BALANCED_BASE_TASKS) fifths += 1;
-  }
-  return { fifths, hard, soft, travel };
-}
-
-function targetMinutes(cleaner: BalancedCleaner, shared: number): number {
-  return cleaner.targetMin != null && cleaner.targetMin > 0 ? cleaner.targetMin : shared;
-}
-
-/** Minuti oltre il target e minuti ancora sotto. Oltre conta prima: 9h su un target di 5h non è “più vicino” di 0h. */
-function hourGap(load: number, target: number): { over: number; under: number } {
-  return {
-    over: Math.max(0, load - target),
-    under: Math.max(0, target - load),
-  };
-}
-
-function taskById(tasks: BalancedTask[]): Map<number, BalancedTask> {
+function lookupTasks(tasks: BalancedTask[]): Map<number, BalancedTask> {
   return new Map(tasks.map((task) => [task.taskId, task]));
 }
 
-function dueMinute(task: BalancedTask): number {
-  return task.checkinMin ?? 24 * 60;
-}
-
-/** Ogni livello triade anticipa il task di un'ora e mezza quando il vincolo è preferibile. */
-const HIGH_LEVEL_SOFT_MINUTES = 90;
-
-function levelBeforeCheckin(settings: HkConstraintSettings): boolean {
-  if (settings.highLevelFirst === "off") return false;
-  if (settings.checkin === "off") return true;
-  const levelHard = settings.highLevelFirst === "hard";
-  const checkinHard = settings.checkin === "hard";
-  if (levelHard !== checkinHard) return levelHard;
-  const order = constraintOrderOf(settings.constraintOrder);
-  return order.indexOf("highLevelFirst") < order.indexOf("checkin");
-}
-
-function compareAssignmentOrder(a: BalancedTask, b: BalancedTask, settings: HkConstraintSettings): number {
-  const mode = settings.highLevelFirst;
-  if (levelBeforeCheckin(settings) && mode === "hard" && a.triadeWeight !== b.triadeWeight) {
-    return b.triadeWeight - a.triadeWeight;
-  }
-  if (levelBeforeCheckin(settings) && mode === "soft") {
-    const aKey = dueMinute(a) - a.triadeWeight * HIGH_LEVEL_SOFT_MINUTES;
-    const bKey = dueMinute(b) - b.triadeWeight * HIGH_LEVEL_SOFT_MINUTES;
-    if (aKey !== bKey) return aKey - bKey;
-  }
-  const aDue = dueMinute(a);
-  const bDue = dueMinute(b);
-  if (aDue !== bDue) return aDue - bDue;
-  if (b.cleaningMin !== a.cleaningMin) return b.cleaningMin - a.cleaningMin;
-  return a.taskId - b.taskId;
-}
-
-export function assignBalancedDay(input: BalancedInput): BalancedResult {
-  const tasks = input.tasks.slice().sort((a, b) => compareAssignmentOrder(a, b, input.settings));
-  const cleaners = input.cleaners.slice().sort((a, b) => a.cleanerId - b.cleanerId);
-  if (cleaners.length === 0) {
-    return {
-      assignments: [],
-      unassigned: tasks.map((task) => ({ taskId: task.taskId, reason: "NO_CLEANERS" })),
-      fifthTaskCleaners: 0,
-    };
-  }
-
-  const caps = capsByCleaner(cleaners, tasks.length, "hard");
-  const buckets = new Map<number, number[]>(cleaners.map((cleaner) => [cleaner.cleanerId, []]));
-  const lookup = taskById(tasks);
-  const unassigned: BalancedUnassigned[] = [];
-  const sharedTarget = averageCleaning(input);
-  const targetOf = (cleanerId: number) => {
-    const cleaner = cleaners.find((item) => item.cleanerId === cleanerId);
-    return cleaner ? targetMinutes(cleaner, sharedTarget) : sharedTarget;
-  };
-
-  const rankOrder = constraintOrderOf(input.settings.constraintOrder);
-  const triadeIndex = rankOrder.indexOf("triadeCeiling");
-  for (const task of tasks) {
-    let bestCleaner: BalancedCleaner | null = null;
-    let bestRank: number[] | null = null;
-    let bestBreaksTriade = false;
-    let sawRoom = false;
-    let sawLegal = false;
-    for (const cleaner of cleaners) {
-      const current = buckets.get(cleaner.cleanerId)!;
-      const cap = caps.get(cleaner.cleanerId) ?? 0;
-      if (current.length >= cap) continue;
-      sawRoom = true;
-      const breaksTriade = input.settings.triadeCeiling === "hard" && triadeCeilingBlocks(cleaner, task, input);
-      if (!breaksTriade) sawLegal = true;
-      const trialTasks = current.map((id) => lookup.get(id)!).concat(task);
-      const trial = bestOrder(cleaner, trialTasks, input);
-      const currentEval = bestOrder(cleaner, current.map((id) => lookup.get(id)!), input);
-      const trialCosts = withWorkload(trial, input.settings, targetOf(cleaner.cleanerId));
-      const hardDelta = trialCosts.hard.map((value, index) => value - (currentEval.hard[index] ?? 0));
-      const softDelta = trialCosts.soft.map((value, index) => value - (currentEval.soft[index] ?? 0));
-      const rank = [
-        cleaner.fixedCount + trial.count > BALANCED_BASE_TASKS ? 1 : 0,
-        ...hardDelta,
-        ...softDelta,
-        input.settings.travel === "off" ? 0 : trial.travel,
-        cleaner.cleanerId,
-      ];
-      if (!bestRank || compareRank(rank, bestRank) < 0) {
-        bestRank = rank;
-        bestCleaner = cleaner;
-        bestBreaksTriade = breaksTriade;
-      }
-    }
-    if (!bestCleaner || (bestBreaksTriade && !sawLegal)) {
-      unassigned.push({
-        taskId: task.taskId,
-        reason: sawRoom && triadeIndex >= 0 && !sawLegal ? "TRIADE_CEILING" : "CAPACITY",
-      });
-      continue;
-    }
-    buckets.get(bestCleaner.cleanerId)!.push(task.taskId);
-  }
-
-  improve(cleaners, buckets, lookup, input, caps, targetOf);
-
-  const assignments: BalancedAssignmentRow[] = [];
-  let fifthTaskCleaners = 0;
+function evaluateAll(
+  cleaners: BalancedCleaner[],
+  buckets: Map<number, number[]>,
+  lookup: Map<number, BalancedTask>,
+  travelMax: number,
+  ignoreTriade: boolean,
+): Map<number, CleanerEval> {
+  const evals = new Map<number, CleanerEval>();
   for (const cleaner of cleaners) {
-    const ids = buckets.get(cleaner.cleanerId)!;
-    const evaluated = bestOrder(cleaner, ids.map((id) => lookup.get(id)!), input);
-    if (cleaner.fixedCount + ids.length > BALANCED_BASE_TASKS) fifthTaskCleaners += 1;
-    assignments.push(...evaluated.rows);
+    const ids = buckets.get(cleaner.cleanerId) ?? [];
+    evals.set(
+      cleaner.cleanerId,
+      bestOrder(
+        cleaner,
+        ids.map((id) => lookup.get(id)!).filter(Boolean),
+        travelMax,
+        ignoreTriade,
+      ),
+    );
   }
-
-  return { assignments, unassigned, fifthTaskCleaners };
+  return evals;
 }
 
-function compareRank(a: number[], b: number[]): number {
-  for (let i = 0; i < a.length; i++) {
-    if (a[i] !== b[i]) return a[i] - b[i];
+function scoreOf(
+  evals: Map<number, CleanerEval>,
+  cleaners: BalancedCleaner[],
+  unassigned: number,
+  targetOf: (cleanerId: number) => number,
+): SolutionScore {
+  let windowMin = 0;
+  let triadeCount = 0;
+  let overflowMin = 0;
+  let travel = 0;
+  let workload = 0;
+  for (const cleaner of cleaners) {
+    const item = evals.get(cleaner.cleanerId);
+    if (!item) continue;
+    windowMin += item.windowMin;
+    triadeCount += item.triadeCount;
+    overflowMin += item.overflowMin;
+    travel += item.travel;
+    workload += Math.abs(item.load - targetOf(cleaner.cleanerId));
   }
-  return 0;
+  return { unassigned, windowMin, triadeCount, overflowMin, travel, workload };
+}
+
+function insertTask(
+  cleaner: BalancedCleaner,
+  currentIds: number[],
+  task: BalancedTask,
+  lookup: Map<number, BalancedTask>,
+  travelMax: number,
+  ignoreTriade: boolean,
+): CleanerEval {
+  const current = currentIds.map((id) => lookup.get(id)!).filter(Boolean);
+  let best: CleanerEval | null = null;
+  for (let index = 0; index <= current.length; index++) {
+    const trialTasks = current.slice(0, index).concat(task, current.slice(index));
+    const trial = bestOrder(cleaner, trialTasks, travelMax, ignoreTriade);
+    if (!best || compareEval(trial, best) < 0) best = trial;
+  }
+  return best!;
 }
 
 function improve(
   cleaners: BalancedCleaner[],
   buckets: Map<number, number[]>,
   lookup: Map<number, BalancedTask>,
-  input: BalancedInput,
-  caps: Map<number, number>,
+  travelMax: number,
+  ignoreTriade: boolean,
   targetOf: (cleanerId: number) => number,
 ) {
-  const travelMatters = input.settings.travel !== "off";
-  const workload = input.settings.workloadBalance;
-  const evals = new Map<number, CleanerEval>();
-  const refresh = (cleaner: BalancedCleaner) => {
-    const ids = buckets.get(cleaner.cleanerId)!;
-    evals.set(cleaner.cleanerId, bestOrder(cleaner, ids.map((id) => lookup.get(id)!), input));
-  };
-  for (const cleaner of cleaners) refresh(cleaner);
-
-  const currentScore = () =>
-    scoreOf(
-      cleaners.map((cleaner) => evals.get(cleaner.cleanerId)!),
-      input.settings,
-      travelMatters,
-      targetOf,
-    );
-
-  let score = currentScore();
-  let guard = 0;
+  let evals = evaluateAll(cleaners, buckets, lookup, travelMax, ignoreTriade);
+  let score = scoreOf(evals, cleaners, 0, targetOf);
   let improved = true;
-  while (improved && guard < 12) {
+  let guard = 0;
+  while (improved && guard < 10) {
     improved = false;
     guard += 1;
     for (const source of cleaners) {
       const sourceIds = buckets.get(source.cleanerId)!;
       for (let index = 0; index < sourceIds.length; index++) {
         const taskId = sourceIds[index];
+        const task = lookup.get(taskId);
+        if (!task) continue;
         for (const dest of cleaners) {
           if (dest.cleanerId === source.cleanerId) continue;
-          const destIds = buckets.get(dest.cleanerId)!;
-          if (destIds.length >= (caps.get(dest.cleanerId) ?? 0)) continue;
+          if (!cleanerCanTake(dest, task, ignoreTriade)) continue;
           sourceIds.splice(index, 1);
+          const destIds = buckets.get(dest.cleanerId)!;
           destIds.push(taskId);
-          const nextSource = bestOrder(source, sourceIds.map((id) => lookup.get(id)!), input);
-          const nextDest = bestOrder(dest, destIds.map((id) => lookup.get(id)!), input);
-          const previousSource = evals.get(source.cleanerId)!;
-          const previousDest = evals.get(dest.cleanerId)!;
-          evals.set(source.cleanerId, nextSource);
-          evals.set(dest.cleanerId, nextDest);
-          const nextScore = currentScore();
-          if (betterScore(nextScore, score)) {
+          const nextEvals = new Map(evals);
+          nextEvals.set(source.cleanerId, bestOrder(source, sourceIds.map((id) => lookup.get(id)!), travelMax, ignoreTriade));
+          nextEvals.set(dest.cleanerId, bestOrder(dest, destIds.map((id) => lookup.get(id)!), travelMax, ignoreTriade));
+          const nextScore = scoreOf(nextEvals, cleaners, 0, targetOf);
+          if (compareScore(nextScore, score) < 0) {
+            evals = nextEvals;
             score = nextScore;
             improved = true;
             index -= 1;
@@ -653,93 +554,151 @@ function improve(
           }
           destIds.pop();
           sourceIds.splice(index, 0, taskId);
-          evals.set(source.cleanerId, previousSource);
-          evals.set(dest.cleanerId, previousDest);
         }
       }
     }
-    if (!improved && workload !== "off") {
-      const swapped = swapOvertime(cleaners, buckets, lookup, input, evals, targetOf, currentScore);
-      if (swapped) {
-        score = swapped;
-        improved = true;
+    if (improved) continue;
+    for (const left of cleaners) {
+      const leftIds = buckets.get(left.cleanerId)!;
+      for (const right of cleaners) {
+        if (right.cleanerId <= left.cleanerId) continue;
+        const rightIds = buckets.get(right.cleanerId)!;
+        for (let i = 0; i < leftIds.length; i++) {
+          const leftTask = lookup.get(leftIds[i]);
+          if (!leftTask) continue;
+          for (let j = 0; j < rightIds.length; j++) {
+            const rightTask = lookup.get(rightIds[j]);
+            if (!rightTask) continue;
+            if (!cleanerCanTake(left, rightTask, ignoreTriade) || !cleanerCanTake(right, leftTask, ignoreTriade)) continue;
+            leftIds[i] = rightTask.taskId;
+            rightIds[j] = leftTask.taskId;
+            const nextEvals = new Map(evals);
+            nextEvals.set(left.cleanerId, bestOrder(left, leftIds.map((id) => lookup.get(id)!), travelMax, ignoreTriade));
+            nextEvals.set(right.cleanerId, bestOrder(right, rightIds.map((id) => lookup.get(id)!), travelMax, ignoreTriade));
+            const nextScore = scoreOf(nextEvals, cleaners, 0, targetOf);
+            if (compareScore(nextScore, score) < 0) {
+              evals = nextEvals;
+              score = nextScore;
+              improved = true;
+            } else {
+              leftIds[i] = leftTask.taskId;
+              rightIds[j] = rightTask.taskId;
+            }
+          }
+        }
       }
     }
   }
 }
 
-/** Scambia un task lungo di chi è sopra il target con uno più corto di chi è sotto, quando i posti sono già pieni. */
-function swapOvertime(
-  cleaners: BalancedCleaner[],
-  buckets: Map<number, number[]>,
-  lookup: Map<number, BalancedTask>,
-  input: BalancedInput,
-  evals: Map<number, CleanerEval>,
-  targetOf: (cleanerId: number) => number,
-  rescore: () => SolutionScore,
-): SolutionScore | null {
-  const baseline = rescore();
-  let best: {
-    sourceId: number;
-    destId: number;
-    sourceIndex: number;
-    destIndex: number;
-    sourceEval: CleanerEval;
-    destEval: CleanerEval;
-    score: SolutionScore;
-  } | null = null;
+export function assignBalancedDay(input: BalancedInput): BalancedResult {
+  const ignoreTriade = input.ignoreTriade === true;
+  const travelMax = travelMaxOf(input.settings);
+  const tasks = input.tasks.slice().sort(compareTasks);
+  const cleaners = input.cleaners.slice().sort((a, b) => a.cleanerId - b.cleanerId);
+  const empty = (blocked?: BalancedBlocked): BalancedResult => ({
+    assignments: [],
+    unassigned: tasks.map((task) => ({ taskId: task.taskId, reason: blocked?.code ?? "NO_CLEANERS" })),
+    fifthTaskCleaners: 0,
+    blocked,
+    windowViolationMin: 0,
+    triadeViolations: 0,
+    travelOverflowMin: 0,
+    totalTravelMin: 0,
+  });
 
-  for (const source of cleaners) {
-    const sourceEval = evals.get(source.cleanerId)!;
-    if (hourGap(sourceEval.load, targetOf(source.cleanerId)).over < 30) continue;
-    const sourceIds = buckets.get(source.cleanerId)!;
-    for (const dest of cleaners) {
-      if (dest.cleanerId === source.cleanerId) continue;
-      const destEval = evals.get(dest.cleanerId)!;
-      if (destEval.load >= sourceEval.load) continue;
-      const destIds = buckets.get(dest.cleanerId)!;
-      for (let i = 0; i < sourceIds.length; i++) {
-        const sourceTask = lookup.get(sourceIds[i]);
-        if (!sourceTask) continue;
-        for (let j = 0; j < destIds.length; j++) {
-          const destTask = lookup.get(destIds[j]);
-          if (!destTask || sourceTask.cleaningMin <= destTask.cleaningMin) continue;
-          const outgoing = sourceIds[i];
-          const incoming = destIds[j];
-          sourceIds[i] = incoming;
-          destIds[j] = outgoing;
-          const nextSource = bestOrder(source, sourceIds.map((id) => lookup.get(id)!), input);
-          const nextDest = bestOrder(dest, destIds.map((id) => lookup.get(id)!), input);
-          evals.set(source.cleanerId, nextSource);
-          evals.set(dest.cleanerId, nextDest);
-          const nextScore = rescore();
-          if (betterScore(nextScore, best?.score ?? baseline)) {
-            best = {
-              sourceId: source.cleanerId,
-              destId: dest.cleanerId,
-              sourceIndex: i,
-              destIndex: j,
-              sourceEval: nextSource,
-              destEval: nextDest,
-              score: nextScore,
-            };
-          }
-          sourceIds[i] = outgoing;
-          destIds[j] = incoming;
-          evals.set(source.cleanerId, sourceEval);
-          evals.set(dest.cleanerId, destEval);
-        }
-      }
+  if (cleaners.length === 0) {
+    return empty({
+      code: "NO_CLEANERS",
+      message: "Assegnazione non avviata: nessun cleaner selezionato.",
+      shortages: [],
+    });
+  }
+
+  if (!ignoreTriade) {
+    const shortages = triadeShortages(tasks, cleaners);
+    if (shortages.length > 0) {
+      return empty({
+        code: "TRIADE_INSUFFICIENT",
+        message: shortageMessage(shortages),
+        shortages,
+      });
     }
   }
 
-  if (!best) return null;
-  const sourceIds = buckets.get(best.sourceId)!;
-  const destIds = buckets.get(best.destId)!;
-  const outgoing = sourceIds[best.sourceIndex];
-  sourceIds[best.sourceIndex] = destIds[best.destIndex];
-  destIds[best.destIndex] = outgoing;
-  evals.set(best.sourceId, best.sourceEval);
-  evals.set(best.destId, best.destEval);
-  return best.score;
+  const lookup = lookupTasks(tasks);
+  const buckets = new Map<number, number[]>(cleaners.map((cleaner) => [cleaner.cleanerId, []]));
+  const sharedTarget = averageCleaning(input);
+  const targetOf = (cleanerId: number) => {
+    const cleaner = cleaners.find((item) => item.cleanerId === cleanerId);
+    return cleaner ? targetMinutes(cleaner, sharedTarget) : sharedTarget;
+  };
+
+  for (const task of tasks) {
+    let bestCleaner: BalancedCleaner | null = null;
+    let bestEval: CleanerEval | null = null;
+    let bestScore: SolutionScore | null = null;
+    const currentEvals = evaluateAll(cleaners, buckets, lookup, travelMax, ignoreTriade);
+    for (const cleaner of cleaners) {
+      if (!cleanerCanTake(cleaner, task, ignoreTriade)) continue;
+      const currentIds = buckets.get(cleaner.cleanerId)!;
+      const trial = insertTask(cleaner, currentIds, task, lookup, travelMax, ignoreTriade);
+      const nextEvals = new Map(currentEvals);
+      nextEvals.set(cleaner.cleanerId, trial);
+      const nextScore = scoreOf(nextEvals, cleaners, 0, targetOf);
+      if (!bestScore || compareScore(nextScore, bestScore) < 0 || (compareScore(nextScore, bestScore) === 0 && bestEval && compareEval(trial, bestEval) < 0)) {
+        bestScore = nextScore;
+        bestEval = trial;
+        bestCleaner = cleaner;
+      }
+    }
+    if (!bestCleaner && ignoreTriade) {
+      for (const cleaner of cleaners) {
+        const currentIds = buckets.get(cleaner.cleanerId)!;
+        const trial = insertTask(cleaner, currentIds, task, lookup, travelMax, true);
+        const nextEvals = new Map(currentEvals);
+        nextEvals.set(cleaner.cleanerId, trial);
+        const nextScore = scoreOf(nextEvals, cleaners, 0, targetOf);
+        if (!bestScore || compareScore(nextScore, bestScore) < 0) {
+          bestScore = nextScore;
+          bestEval = trial;
+          bestCleaner = cleaner;
+        }
+      }
+    }
+    if (!bestCleaner) {
+      // Non dovrebbe succedere dopo il controllo triade: assegna comunque al primo cleaner.
+      bestCleaner = cleaners[0];
+    }
+    buckets.get(bestCleaner.cleanerId)!.push(task.taskId);
+  }
+
+  improve(cleaners, buckets, lookup, travelMax, ignoreTriade, targetOf);
+
+  const assignments: BalancedAssignmentRow[] = [];
+  let fifthTaskCleaners = 0;
+  let windowViolationMin = 0;
+  let triadeViolations = 0;
+  let travelOverflowMin = 0;
+  let totalTravelMin = 0;
+  for (const cleaner of cleaners) {
+    const ids = buckets.get(cleaner.cleanerId)!;
+    const evaluated = bestOrder(cleaner, ids.map((id) => lookup.get(id)!), travelMax, ignoreTriade);
+    if (cleaner.fixedCount + ids.length > 4) fifthTaskCleaners += 1;
+    assignments.push(...evaluated.rows);
+    windowViolationMin += evaluated.windowMin;
+    triadeViolations += evaluated.triadeCount;
+    travelOverflowMin += evaluated.overflowMin;
+    totalTravelMin += evaluated.travel;
+  }
+
+  return {
+    assignments,
+    unassigned: [],
+    fifthTaskCleaners,
+    windowViolationMin,
+    triadeViolations,
+    travelOverflowMin,
+    totalTravelMin,
+  };
 }
