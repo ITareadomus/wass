@@ -73,6 +73,20 @@
   animation: blink-border-yellow 0.8s cubic-bezier(0.4, 0, 0.6, 1) infinite;
 }
 
+@keyframes note-suspended-shine {
+  0%, 100% {
+    box-shadow: 0 0 0 rgba(250, 204, 21, 0);
+  }
+  45% {
+    box-shadow: 0 0 16px 3px rgba(250, 204, 21, 0.95);
+  }
+}
+
+.note-suspended-shine {
+  border-color: rgb(250, 204, 21) !important;
+  animation: note-suspended-shine 0.7s ease-in-out 3;
+}
+
 /* Invio ai driver: solo il bordo del bottone, giallo, che si accende e si spegne. */
 @keyframes blink-send-drivers-yellow {
   0%, 100% {

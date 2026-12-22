@@ -2801,6 +2801,21 @@ export default function GenerateAssignments() {
       } as Task;
     });
   }, [allTasksWithAssignments, selectedHkHypothesis, isOfficeScope]);
+  const dayApartmentCodes = useMemo(() => {
+    const codes: string[] = [];
+    const seen = new Set<string>();
+    const add = (task: Task) => {
+      const code = getLogisticCode(task)?.trim();
+      if (!code || code === "N/A" || seen.has(code)) return;
+      seen.add(code);
+      codes.push(code);
+    };
+    for (const task of earlyOutTasks) add(task);
+    for (const task of highPriorityTasks) add(task);
+    for (const task of lowPriorityTasks) add(task);
+    for (const task of displayedTimelineTasks) add(task);
+    return codes;
+  }, [earlyOutTasks, highPriorityTasks, lowPriorityTasks, displayedTimelineTasks]);
   const previewTaskId = (task: Task) => String((task as any).id ?? (task as any).task_id ?? "");
   const previewAssignedIds = useMemo(() => {
     if (!isHkHypothesisPreview || !selectedHkHypothesis) return new Set<string>();
@@ -2985,7 +3000,7 @@ export default function GenerateAssignments() {
                     />
                   </PopoverContent>
                 </Popover>
-                {isAlgTest ? null : <PassaggioConsegneButton workDate={selectedDate} />}
+                {isAlgTest ? null : <PassaggioConsegneButton workDate={selectedDate} dayApartmentCodes={dayApartmentCodes} />}
               </div>
             </div>
             {isAlgTest ? null : (

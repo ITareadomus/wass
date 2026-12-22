@@ -38,7 +38,19 @@ const CATEGORY_TONE_BY_ID: Record<number, string> = {
   10: "green",
 };
 
+export const SUSPENDED_NOTES_CATEGORY_ID = 0;
+
+export function noteSuspendedTone(): NoteCategoryTone {
+  return {
+    title: "text-indigo-800 dark:text-indigo-200",
+    header: "bg-indigo-100 dark:bg-indigo-950/50",
+    border: "border-indigo-500",
+    chip: "border-indigo-600 bg-indigo-100 text-indigo-900 dark:border-indigo-400 dark:bg-indigo-950 dark:text-indigo-200",
+  };
+}
+
 export function noteCategoryTone(categoryId: number, dayOnly = false): NoteCategoryTone {
+  if (categoryId === SUSPENDED_NOTES_CATEGORY_ID) return noteSuspendedTone();
   const key = dayOnly ? "gray" : CATEGORY_TONE_BY_ID[categoryId] ?? "gray";
   const tones: Record<string, NoteCategoryTone> = {
     yellow: {

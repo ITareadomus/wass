@@ -36,8 +36,19 @@ type Category = {
   entries?: Entry[];
 };
 
+export type NoteOperativeSuspendedNote = {
+  title?: string;
+  adamCode?: string;
+  addressClient?: string;
+  customerName?: string;
+  notes?: string;
+  requestedDate?: string;
+  done?: boolean;
+};
+
 export type NoteOperativeDoc = {
   categories?: Category[];
+  suspendedNotes?: NoteOperativeSuspendedNote[];
 };
 
 function codeKey(value: string): string {
@@ -115,8 +126,30 @@ function entryView(category: Category, entry: Entry): { code: string; view: Note
 
 export function noteOperativeHits(doc: NoteOperativeDoc | null | undefined, logisticCode: string): NoteOperativeHit[] {
   const wanted = codeKey(logisticCode);
-  if (!wanted || !doc?.categories) return [];
+  if (!wanted || !doc) return [];
   const hits: NoteOperativeHit[] = [];
+  const suspended: NoteOperativeEntryView[] = [];
+  for (const note of doc.suspendedNotes ?? []) {
+    if (note.done) continue;
+    const code = String(note.adamCode ?? "").trim();
+    if (!code || codeKey(code) !== wanted) continue;
+    const title = String(note.title ?? "").trim();
+    const notes = String(note.notes ?? "").trim();
+    const customer = String(note.customerName ?? "").trim();
+    suspended.push({
+      choice: title || (note.done ? "Fatto" : null),
+      street: String(note.addressClient ?? "").trim() || null,
+      time: null,
+      billing: null,
+      reasons: customer ? [{ label: "Cliente", text: customer }] : [],
+      materials: [],
+      notes: notes ? [notes] : [],
+    });
+  }
+  if (suspended.length) {
+    hits.push({ categoryId: 0, category: "Note Sospese", dayOnly: false, entries: suspended });
+  }
+  if (!doc.categories) return hits;
   for (const category of doc.categories) {
     const entries: NoteOperativeEntryView[] = [];
     for (const entry of category.entries ?? []) {

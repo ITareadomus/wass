@@ -72,6 +72,23 @@ export type HandoverPackageItem = { materialId: number; name: string; quantity: 
 
 export type HandoverPackage = { id: number; name: string; deletable: boolean; items: HandoverPackageItem[] };
 
+export type HandoverSuspendedPriority = "base" | "importante" | "urgente";
+
+export type HandoverSuspendedNote = {
+  id: number;
+  title: string;
+  notes: string;
+  customerName: string;
+  adamCode: string;
+  addressClient: string;
+  priority: HandoverSuspendedPriority;
+  pinned: boolean;
+  sortOrder: number;
+  requestedDate: string;
+  completedDate: string | null;
+  done: boolean;
+};
+
 export type HandoverDocument = {
   date: string;
   title: string;
@@ -79,6 +96,8 @@ export type HandoverDocument = {
   materials: HandoverMaterial[];
   packages: HandoverPackage[];
   categories: HandoverCategory[];
+  suspendedNotes: HandoverSuspendedNote[];
+  suspendedHistory: HandoverSuspendedNote[];
 };
 
 type FieldRow = {
@@ -134,6 +153,265 @@ function asNumber(value: unknown): number {
   const number = Number(value);
   if (!Number.isInteger(number)) throw new HandoverError(500, "Id non valido dal database");
   return number;
+}
+
+function asDateKey(value: unknown): string | null {
+  if (value == null) return null;
+  if (typeof value === "string") {
+    const match = value.match(/^(\d{4}-\d{2}-\d{2})/);
+    return match ? match[1] : null;
+  }
+  if (value instanceof Date && !Number.isNaN(value.getTime())) {
+    const year = value.getFullYear();
+    const month = String(value.getMonth() + 1).padStart(2, "0");
+    const day = String(value.getDate()).padStart(2, "0");
+    return `${year}-${month}-${day}`;
+  }
+  return null;
+}
+
+function isMissingTable(error: unknown): boolean {
+  return (error as { code?: string }).code === "ER_NO_SUCH_TABLE";
+}
+
+function clipText(value: unknown, max: number, label: string): string {
+  const text = value == null ? "" : String(value).trim();
+  if (text.length > max) throw new HandoverError(400, `${label} troppo lungo`);
+  return text;
+}
+
+function romeToday(): string {
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Europe/Rome",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(new Date());
+}
+
+function asPriority(value: unknown): HandoverSuspendedPriority {
+  const text = String(value ?? "").trim().toLocaleLowerCase("it");
+  if (text === "importante" || text === "urgente") return text;
+  return "base";
+}
+
+function mapSuspendedNote(row: RowDataPacket, fallbackDate: string): HandoverSuspendedNote {
+  return {
+    id: asNumber(row.id),
+    title: String(row.title ?? ""),
+    notes: String(row.notes ?? ""),
+    customerName: String(row.customer_name ?? ""),
+    adamCode: String(row.adam_code ?? ""),
+    addressClient: String(row.address_client ?? ""),
+    priority: asPriority(row.priority),
+    pinned: Number(row.pinned) === 1,
+    sortOrder: Number(row.sort_order) || 0,
+    requestedDate: asDateKey(row.requested_date) ?? fallbackDate,
+    completedDate: asDateKey(row.completed_date),
+    done: Number(row.done) === 1,
+  };
+}
+
+const SUSPENDED_SELECT = `SELECT id, title, notes, customer_name, adam_code, address_client, priority, pinned, sort_order,
+              DATE_FORMAT(requested_date, '%Y-%m-%d') AS requested_date,
+              DATE_FORMAT(completed_date, '%Y-%m-%d') AS completed_date,
+              done
+       FROM app_handover_suspended_note`;
+
+function suspendedArchived(note: { done: boolean; completedDate: string | null }, today: string): boolean {
+  return note.done && note.completedDate !== today;
+}
+
+async function listSuspendedNotes(conn: mysql.Connection, archived: boolean): Promise<HandoverSuspendedNote[]> {
+  const today = romeToday();
+  try {
+    const [rows] = await conn.query<RowDataPacket[]>(
+      `${SUSPENDED_SELECT}
+       WHERE ${archived
+         ? "done = 1 AND (completed_date IS NULL OR completed_date <> ?)"
+         : "done = 0 OR (done = 1 AND completed_date = ?)"}
+       ORDER BY ${archived ? "completed_date DESC, id DESC" : "pinned DESC, CASE priority WHEN 'urgente' THEN 0 WHEN 'importante' THEN 1 ELSE 2 END, requested_date DESC, id DESC"}`,
+      [today],
+    );
+    return rows.map((row) => mapSuspendedNote(row, today));
+  } catch (error) {
+    if (isMissingTable(error)) return [];
+    throw error;
+  }
+}
+
+async function listSuspendedBundle(conn: mysql.Connection): Promise<{
+  suspendedNotes: HandoverSuspendedNote[];
+  suspendedHistory: HandoverSuspendedNote[];
+}> {
+  return {
+    suspendedNotes: await listSuspendedNotes(conn, false),
+    suspendedHistory: await listSuspendedNotes(conn, true),
+  };
+}
+
+type SuspendedDraft = {
+  id: number | null;
+  title: string;
+  notes: string;
+  customerName: string;
+  adamCode: string;
+  addressClient: string;
+  priority: HandoverSuspendedPriority;
+  pinned: boolean;
+  sortOrder: number;
+  done: boolean;
+};
+
+function suspendedDraftEmpty(draft: SuspendedDraft): boolean {
+  return !draft.title && !draft.notes && !draft.customerName && !draft.adamCode && !draft.addressClient;
+}
+
+function parseSuspendedDrafts(raw: unknown): SuspendedDraft[] | null {
+  if (raw == null) return null;
+  if (!Array.isArray(raw)) throw new HandoverError(400, "Note sospese non valide");
+  if (raw.length > MAX_ENTRIES) throw new HandoverError(400, "Troppe note sospese");
+  const drafts: SuspendedDraft[] = [];
+  for (const item of raw) {
+    const row = assertRecord(item, "Nota sospesa");
+    const title = clipText(row.title, 255, "Titolo").toLocaleUpperCase("it");
+    const notes = clipText(row.notes, MAX_TEXT, "Note");
+    const customerName = clipText(row.customerName, 255, "Cliente");
+    const adamCode = clipText(row.adamCode, 64, "Codice ADAM");
+    const addressClient = clipText(row.addressClient, 512, "Indirizzo");
+    const done = row.done === true || row.done === 1 || row.done === "1";
+    const pinned = row.pinned === true || row.pinned === 1 || row.pinned === "1";
+    const sortOrder = Number(row.sortOrder);
+    const id = row.id == null || row.id === "" ? null : parseId(row.id, "Nota sospesa");
+    const draft = {
+      id,
+      title,
+      notes,
+      customerName,
+      adamCode,
+      addressClient,
+      priority: asPriority(row.priority),
+      pinned,
+      sortOrder: Number.isFinite(sortOrder) ? sortOrder : 0,
+      done,
+    };
+    if (suspendedDraftEmpty(draft) && id == null) continue;
+    drafts.push(draft);
+  }
+  return drafts;
+}
+
+async function saveSuspendedNotes(
+  conn: mysql.Connection,
+  rawOpen: unknown,
+  rawHistory: unknown,
+): Promise<{ suspendedNotes: HandoverSuspendedNote[]; suspendedHistory: HandoverSuspendedNote[] }> {
+  const openDrafts = parseSuspendedDrafts(rawOpen);
+  const historyDrafts = parseSuspendedDrafts(rawHistory);
+  if (openDrafts == null && historyDrafts == null) return listSuspendedBundle(conn);
+
+  const today = romeToday();
+  let current: HandoverSuspendedNote[];
+  try {
+    current = [...(await listSuspendedNotes(conn, false)), ...(await listSuspendedNotes(conn, true))];
+  } catch (error) {
+    if (isMissingTable(error)) throw new HandoverError(500, "Tabella note sospese mancante");
+    throw error;
+  }
+  const byId = new Map(current.map((note) => [note.id, note]));
+  const keptOpen = new Set<number>();
+  const keptHistory = new Set<number>();
+
+  const writeDraft = async (draft: SuspendedDraft, index: number, history: boolean) => {
+    const empty = suspendedDraftEmpty(draft);
+    if (draft.id != null) {
+      const existing = byId.get(draft.id);
+      if (!existing) throw new HandoverError(400, "Nota sospesa non trovata");
+      if (empty) {
+        await conn.query(`DELETE FROM app_handover_suspended_note WHERE id = ?`, [draft.id]);
+        return;
+      }
+      const done = history ? true : draft.done;
+      const completedDate = done ? existing.completedDate ?? today : null;
+      await conn.query(
+        `UPDATE app_handover_suspended_note
+         SET title = ?, notes = ?, customer_name = ?, adam_code = ?, address_client = ?,
+             priority = ?, pinned = ?, done = ?, completed_date = ?, sort_order = ?
+         WHERE id = ?`,
+        [
+          draft.title,
+          draft.notes || null,
+          draft.customerName,
+          draft.adamCode,
+          draft.addressClient,
+          draft.priority,
+          draft.pinned ? 1 : 0,
+          done ? 1 : 0,
+          completedDate,
+          draft.sortOrder || index * 10,
+          draft.id,
+        ],
+      );
+      if (suspendedArchived({ done, completedDate }, today)) keptHistory.add(draft.id);
+      else keptOpen.add(draft.id);
+      return;
+    }
+    if (empty || history) return;
+    const done = draft.done;
+    const [inserted] = await conn.query<ResultSetHeader>(
+      `INSERT INTO app_handover_suspended_note
+         (title, notes, customer_name, adam_code, address_client, priority, pinned,
+          requested_date, completed_date, done, sort_order)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        draft.title,
+        draft.notes || null,
+        draft.customerName,
+        draft.adamCode,
+        draft.addressClient,
+        draft.priority,
+        draft.pinned ? 1 : 0,
+        today,
+        done ? today : null,
+        done ? 1 : 0,
+        draft.sortOrder || index * 10,
+      ],
+    );
+    const id = asNumber(inserted.insertId);
+    keptOpen.add(id);
+  };
+
+  try {
+    if (openDrafts) {
+      for (let index = 0; index < openDrafts.length; index += 1) {
+        await writeDraft(openDrafts[index], index, false);
+      }
+      const historyIds = new Set((historyDrafts ?? []).map((draft) => draft.id).filter((id): id is number => id != null));
+      for (const note of current) {
+        if (!suspendedArchived(note, today) && !keptOpen.has(note.id) && !keptHistory.has(note.id) && !historyIds.has(note.id)) {
+          await conn.query(`DELETE FROM app_handover_suspended_note WHERE id = ?`, [note.id]);
+        }
+      }
+    }
+    if (historyDrafts) {
+      for (let index = 0; index < historyDrafts.length; index += 1) {
+        const draft = historyDrafts[index];
+        if (draft.id == null) continue;
+        await writeDraft({ ...draft, done: draft.done }, index, draft.done);
+      }
+      for (const note of current) {
+        if (suspendedArchived(note, today) && !keptHistory.has(note.id) && !keptOpen.has(note.id)) {
+          await conn.query(`DELETE FROM app_handover_suspended_note WHERE id = ?`, [note.id]);
+        }
+      }
+    }
+  } catch (error) {
+    if (error instanceof HandoverError) throw error;
+    if (isMissingTable(error)) throw new HandoverError(500, "Tabella note sospese mancante");
+    throw error;
+  }
+
+  return listSuspendedBundle(conn);
 }
 
 function parseId(value: unknown, label: string): number {
@@ -344,6 +622,7 @@ export async function loadHandover(date: string): Promise<HandoverDocument> {
       materials: await listMaterials(conn),
       packages: await listPackages(conn),
       categories: await loadCategories(conn, handoverId),
+      ...(await listSuspendedBundle(conn)),
     };
   });
 }
@@ -362,6 +641,7 @@ export async function peekHandover(date: string): Promise<HandoverDocument> {
         materials: [],
         packages: await listPackages(conn),
         categories: await loadCategories(conn, -1),
+        ...(await listSuspendedBundle(conn)),
       };
     }
     return {
@@ -371,6 +651,7 @@ export async function peekHandover(date: string): Promise<HandoverDocument> {
       materials: await listMaterials(conn),
       packages: await listPackages(conn),
       categories: await loadCategories(conn, asNumber(existing[0].id)),
+      ...(await listSuspendedBundle(conn)),
     };
   });
 }
@@ -697,7 +978,13 @@ export async function saveHandover(
   date: string,
   body: unknown,
   deletable = false,
-): Promise<{ materials: HandoverMaterial[]; lockedTaskIds: number[]; releasedTaskIds: number[] }> {
+): Promise<{
+  materials: HandoverMaterial[];
+  suspendedNotes: HandoverSuspendedNote[];
+  suspendedHistory: HandoverSuspendedNote[];
+  lockedTaskIds: number[];
+  releasedTaskIds: number[];
+}> {
   if (!isWorkDate(date)) throw new HandoverError(400, "Data non valida");
   const payload = assertRecord(body, "Documento");
   const categories = payload.categories;
@@ -808,8 +1095,9 @@ export async function saveHandover(
       }
     }
 
+    const suspended = await saveSuspendedNotes(conn, payload.suspendedNotes, payload.suspendedHistory);
     await conn.query(`UPDATE app_handover SET updated_at = NOW() WHERE id = ?`, [handoverId]);
-    return { materials: await listMaterials(conn) };
+    return { materials: await listMaterials(conn), ...suspended };
   });
   const locks = await syncCancelledContainerLocks(date);
   return { ...saved, ...locks };

@@ -1,10 +1,10 @@
-import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
+import { Fragment, createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { apiRequest } from "@/lib/queryClient";
 import { addDays, format, startOfDay } from "date-fns";
 import { it } from "date-fns/locale";
-import { CalendarIcon, ChevronLeft, ChevronRight, ClipboardList, Eraser, FileText, Loader2, Package, Pencil, Pin, PinOff, Plus, Trash2, X } from "lucide-react";
+import { CalendarIcon, Check, ChevronDown, ChevronLeft, ChevronRight, ClipboardList, Clock, Cloud, Eraser, FileText, GripVertical, Loader2, Package, Pencil, Pin, PinOff, Plus, Star, Trash2, X } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
 import { usePassaggioConsegneEnabled } from "@/lib/passaggio-consegne-enabled";
 import { noteOperativeOpenDate, useNoteOperativeOpenToken } from "@/lib/note-operative-open";
@@ -46,7 +46,7 @@ import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Textarea } from "@/components/ui/textarea";
-import { noteCategoryTone, noteChoiceChipClass, noteChoiceShowsBilling, noteDeadlineChipClass, noteIndexChipLabel } from "@/lib/note-operative-tone";
+import { noteCategoryTone, noteChoiceChipClass, noteChoiceShowsBilling, noteDeadlineChipClass, noteIndexChipLabel, noteSuspendedTone, SUSPENDED_NOTES_CATEGORY_ID } from "@/lib/note-operative-tone";
 import { cn } from "@/lib/utils";
 
 type CatalogMaterial = { id: number; name: string; deletable?: boolean };
@@ -89,6 +89,24 @@ type HandoverCategory = {
   entries: HandoverEntry[];
 };
 
+type SuspendedPriority = "base" | "importante" | "urgente";
+
+type HandoverSuspendedNote = {
+  id?: number;
+  key: string;
+  title: string;
+  notes: string;
+  customerName: string;
+  adamCode: string;
+  addressClient: string;
+  priority: SuspendedPriority;
+  pinned: boolean;
+  sortOrder: number;
+  requestedDate: string;
+  completedDate: string | null;
+  done: boolean;
+};
+
 type HandoverDoc = {
   date: string;
   title: string;
@@ -96,6 +114,8 @@ type HandoverDoc = {
   materials: CatalogMaterial[];
   packages: MaterialPackage[];
   categories: HandoverCategory[];
+  suspendedNotes?: HandoverSuspendedNote[];
+  suspendedHistory?: HandoverSuspendedNote[];
 };
 
 function uid(): string {
@@ -508,14 +528,190 @@ function dateKey(date: Date): string {
   return format(date, "yyyy-MM-dd");
 }
 
+function formatNoteDate(value: string): string {
+  const match = value.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!match) return value;
+  return format(new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3])), "d MMMM yyyy", { locale: it });
+}
+
+function formatShortNoteDate(value: string): string {
+  const match = value.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!match) return value;
+  return `${match[3]}/${match[2]}`;
+}
+
+function formatWeekdayNoteDate(value: string): string {
+  const match = value.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!match) return value;
+  const date = new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
+  const weekday = format(date, "EEE", { locale: it });
+  const month = format(date, "MMM", { locale: it });
+  const cap = (part: string) => part.charAt(0).toLocaleUpperCase("it") + part.slice(1);
+  return `Da ${cap(weekday)} ${format(date, "d", { locale: it })} ${cap(month)}`;
+}
+
+function suspendedHasContent(note: HandoverSuspendedNote): boolean {
+  return Boolean(
+    note.title.trim() || note.notes.trim() || note.customerName.trim() || note.adamCode.trim() || note.addressClient.trim(),
+  );
+}
+
+function blankSuspendedNote(requestedDate: string): HandoverSuspendedNote {
+  return {
+    key: uid(),
+    title: "",
+    notes: "",
+    customerName: "",
+    adamCode: "",
+    addressClient: "",
+    priority: "base",
+    pinned: false,
+    sortOrder: 0,
+    requestedDate,
+    completedDate: null,
+    done: false,
+  };
+}
+
+function suspendedPriorityLabel(priority: SuspendedPriority): string {
+  if (priority === "urgente") return "Urgente";
+  if (priority === "importante") return "Importante";
+  return "Base";
+}
+
+function PriorityMark({ priority }: { priority: Exclude<SuspendedPriority, "base"> }) {
+  const urgent = priority === "urgente";
+  return (
+    <span className={cn("relative inline-flex h-5 w-5 shrink-0", urgent ? "text-red-500" : "text-yellow-400")} aria-hidden>
+      <Star className="h-5 w-5 fill-current" strokeWidth={1.5} />
+      {urgent ? (
+        <span className="absolute inset-0 flex items-center justify-center pb-0.5 text-[11px] font-black leading-none text-white">!</span>
+      ) : null}
+    </span>
+  );
+}
+
+function romeTodayKey(): string {
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Europe/Rome",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(new Date());
+}
+
+function suspendedRowTone(note: HandoverSuspendedNote, history: boolean): string {
+  if (note.done || history) return "bg-green-100 dark:bg-green-950/50";
+  if (note.priority === "urgente") return "bg-red-100 dark:bg-red-950/50";
+  if (note.priority === "importante") return "bg-yellow-100 dark:bg-yellow-950/50";
+  if (note.pinned) return "bg-custom-blue/5";
+  return "";
+}
+
+const CUSTOMER_TONES = [
+  "border-sky-600 bg-sky-100 text-sky-900 dark:border-sky-400 dark:bg-sky-950 dark:text-sky-100",
+  "border-violet-600 bg-violet-100 text-violet-900 dark:border-violet-400 dark:bg-violet-950 dark:text-violet-100",
+  "border-amber-600 bg-amber-100 text-amber-950 dark:border-amber-400 dark:bg-amber-950 dark:text-amber-100",
+  "border-rose-600 bg-rose-100 text-rose-900 dark:border-rose-400 dark:bg-rose-950 dark:text-rose-100",
+  "border-teal-600 bg-teal-100 text-teal-900 dark:border-teal-400 dark:bg-teal-950 dark:text-teal-100",
+  "border-orange-600 bg-orange-100 text-orange-950 dark:border-orange-400 dark:bg-orange-950 dark:text-orange-100",
+  "border-fuchsia-600 bg-fuchsia-100 text-fuchsia-900 dark:border-fuchsia-400 dark:bg-fuchsia-950 dark:text-fuchsia-100",
+  "border-lime-700 bg-lime-100 text-lime-950 dark:border-lime-400 dark:bg-lime-950 dark:text-lime-100",
+  "border-cyan-700 bg-cyan-100 text-cyan-950 dark:border-cyan-400 dark:bg-cyan-950 dark:text-cyan-100",
+  "border-indigo-600 bg-indigo-100 text-indigo-900 dark:border-indigo-400 dark:bg-indigo-950 dark:text-indigo-100",
+  "border-pink-600 bg-pink-100 text-pink-900 dark:border-pink-400 dark:bg-pink-950 dark:text-pink-100",
+  "border-emerald-700 bg-emerald-100 text-emerald-950 dark:border-emerald-400 dark:bg-emerald-950 dark:text-emerald-100",
+];
+
+function customerTone(name: string): string {
+  const key = name.trim().toLocaleLowerCase("it");
+  let hash = 0;
+  for (let index = 0; index < key.length; index += 1) hash = (hash * 31 + key.charCodeAt(index)) >>> 0;
+  return CUSTOMER_TONES[hash % CUSTOMER_TONES.length];
+}
+
+function CustomerChip({ name }: { name: string }) {
+  const label = name.trim();
+  if (!label) return <span className="text-muted-foreground">—</span>;
+  return (
+    <span className={cn("inline-flex max-w-full whitespace-normal break-words rounded-md border px-1.5 py-0.5 text-xs font-semibold leading-4", customerTone(label))}>
+      {label}
+    </span>
+  );
+}
+
+function AdamCodeChip({ code }: { code: string }) {
+  const structures = useContext(ActiveStructuresContext);
+  const label = code.trim();
+  if (!label) return <span className="text-muted-foreground">—</span>;
+  const premium = structures.some((row) => row.logisticCode.trim().toLowerCase() === label.toLowerCase() && row.premium);
+  return (
+    <span
+      className={cn(
+        "inline-flex items-center rounded-lg border px-2 py-0.5 font-mono text-sm font-bold tracking-wide",
+        premium
+          ? "border-yellow-600 bg-yellow-500/30 text-yellow-800 dark:border-yellow-400 dark:bg-yellow-500/40 dark:text-yellow-200"
+          : "border-green-600 bg-green-500/30 text-green-800 dark:border-green-400 dark:bg-green-500/40 dark:text-green-200",
+      )}
+    >
+      {label}
+    </span>
+  );
+}
+
+type SuspendedSort = "insertion" | "customer" | "priority" | "custom";
+
+function sortSuspendedNotes(notes: HandoverSuspendedNote[], mode: SuspendedSort = "priority"): HandoverSuspendedNote[] {
+  const rank = (priority: SuspendedPriority) => (priority === "urgente" ? 0 : priority === "importante" ? 1 : 2);
+  return [...notes].sort((left, right) => {
+    if (left.pinned !== right.pinned) return left.pinned ? -1 : 1;
+    if (mode === "custom") {
+      const order = (left.sortOrder || 0) - (right.sortOrder || 0);
+      if (order !== 0) return order;
+      return (left.id ?? Number.MAX_SAFE_INTEGER) - (right.id ?? Number.MAX_SAFE_INTEGER);
+    }
+    if (mode === "insertion") {
+      return (left.id ?? Number.MAX_SAFE_INTEGER) - (right.id ?? Number.MAX_SAFE_INTEGER)
+        || left.requestedDate.localeCompare(right.requestedDate);
+    }
+    if (mode === "customer") {
+      const customer = left.customerName.trim().localeCompare(right.customerName.trim(), "it");
+      if (customer !== 0) return customer;
+    }
+    const priority = rank(left.priority) - rank(right.priority);
+    if (priority !== 0) return priority;
+    return right.requestedDate.localeCompare(left.requestedDate) || (right.id ?? 0) - (left.id ?? 0);
+  });
+}
+
+function suspendedMatchesSearch(note: HandoverSuspendedNote, query: string): boolean {
+  const needle = query.trim().toLocaleLowerCase("it");
+  if (!needle) return true;
+  const haystack = [
+    note.title,
+    note.notes,
+    note.customerName,
+    note.adamCode,
+    note.addressClient,
+    note.requestedDate,
+    note.completedDate ?? "",
+  ]
+    .join(" ")
+    .toLocaleLowerCase("it");
+  return haystack.includes(needle);
+}
+
 const fieldClass = "h-9 border-border/70 bg-background text-sm shadow-none";
 
 type ActiveStructure = {
   logisticCode: string;
   address: string;
   alias: string;
+  customerName?: string;
   premium?: boolean;
 };
+
+const CustomerNamesContext = createContext<string[]>([]);
 
 const ActiveStructuresContext = createContext<ActiveStructure[]>([]);
 const ListHostContext = createContext<HTMLElement | null>(null);
@@ -527,26 +723,37 @@ function structureDetail(row: ActiveStructure): string {
 function AdamCodeField({
   value,
   onCodice,
+  addressOnly = false,
 }: {
   value: string;
-  onCodice: (codice: string, via: string | null) => void;
+  onCodice: (codice: string, via: string | null, customerName: string | null) => void;
+  addressOnly?: boolean;
 }) {
   const structures = useContext(ActiveStructuresContext);
   const host = useContext(ListHostContext);
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLUListElement>(null);
+  const editingRef = useRef(false);
+  const [draft, setDraft] = useState(value);
   const [openList, setOpenList] = useState(false);
   const [box, setBox] = useState<{ top: number; bottom: number; left: number; width: number; openUp: boolean } | null>(null);
-  const query = value.trim().toLowerCase();
+  const query = draft.trim().toLowerCase();
   const suggestions = useMemo(() => {
     if (!query) return [];
     return structures.filter((row) => row.logisticCode.toLowerCase().startsWith(query));
   }, [structures, query]);
+  const premium = Boolean(query) && structures.some((row) => row.logisticCode.trim().toLowerCase() === query && row.premium);
+  const matched = Boolean(query) && structures.some((row) => row.logisticCode.trim().toLowerCase() === query);
+
+  useEffect(() => {
+    if (!editingRef.current) setDraft(value);
+  }, [value]);
 
   const apply = (codice: string) => {
     const match = structures.find((row) => row.logisticCode.toLowerCase() === codice.trim().toLowerCase());
-    const detail = match ? structureDetail(match) : "";
-    onCodice(codice, detail || null);
+    const detail = match ? (addressOnly ? match.address.trim() : structureDetail(match)) : null;
+    const customerName = match?.customerName?.trim() || null;
+    onCodice(codice, match ? detail : null, customerName);
   };
 
   useEffect(() => {
@@ -627,6 +834,7 @@ function AdamCodeField({
                   className="flex w-full flex-col items-start rounded px-2 py-1.5 text-left hover:bg-muted"
                   onMouseDown={(event) => {
                     event.preventDefault();
+                    setDraft(row.logisticCode);
                     apply(row.logisticCode);
                     setOpenList(false);
                   }}
@@ -647,11 +855,157 @@ function AdamCodeField({
     <div>
       <Input
         ref={inputRef}
-        value={value}
-        className={fieldClass}
+        value={draft}
+        className={cn(
+          fieldClass,
+          "font-mono font-bold tracking-wide",
+          matched && (premium
+            ? "border-yellow-600 bg-yellow-500/30 text-yellow-800 dark:border-yellow-400 dark:bg-yellow-500/40 dark:text-yellow-200"
+            : "border-green-600 bg-green-500/30 text-green-800 dark:border-green-400 dark:bg-green-500/40 dark:text-green-200"),
+        )}
         autoComplete="off"
-        onChange={(event) => apply(event.target.value)}
-        onFocus={() => setOpenList(true)}
+        onChange={(event) => {
+          const codice = event.target.value;
+          setDraft(codice);
+          apply(codice);
+          setOpenList(true);
+        }}
+        onFocus={() => {
+          editingRef.current = true;
+          setOpenList(true);
+        }}
+        onBlur={() => {
+          editingRef.current = false;
+        }}
+        onPointerDown={() => setOpenList(true)}
+      />
+      {list}
+    </div>
+  );
+}
+
+function CustomerNameField({
+  value,
+  onChange,
+}: {
+  value: string;
+  onChange: (name: string) => void;
+}) {
+  const customers = useContext(CustomerNamesContext);
+  const host = useContext(ListHostContext);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const listRef = useRef<HTMLUListElement>(null);
+  const editingRef = useRef(false);
+  const [draft, setDraft] = useState(value);
+  const [openList, setOpenList] = useState(false);
+  const [box, setBox] = useState<{ top: number; bottom: number; left: number; width: number; openUp: boolean } | null>(null);
+  const query = draft.trim().toLocaleLowerCase("it");
+  const suggestions = useMemo(() => {
+    if (!query) return customers.slice(0, 12);
+    return customers.filter((name) => name.toLocaleLowerCase("it").includes(query)).slice(0, 12);
+  }, [customers, query]);
+
+  useEffect(() => {
+    if (!editingRef.current) setDraft(value);
+  }, [value]);
+
+  useEffect(() => {
+    if (!openList || !host) return;
+    const place = () => {
+      const element = inputRef.current;
+      if (!element) return;
+      const hostRect = host.getBoundingClientRect();
+      const rect = element.getBoundingClientRect();
+      const spaceBelow = hostRect.bottom - rect.bottom;
+      setBox({
+        top: rect.bottom - hostRect.top + 4,
+        bottom: hostRect.bottom - rect.top + 4,
+        left: Math.max(8, rect.left - hostRect.left),
+        width: Math.max(rect.width, 240),
+        openUp: spaceBelow < 200 && rect.top - hostRect.top > spaceBelow,
+      });
+    };
+    place();
+    host.addEventListener("scroll", place, true);
+    window.addEventListener("resize", place);
+    return () => {
+      host.removeEventListener("scroll", place, true);
+      window.removeEventListener("resize", place);
+    };
+  }, [openList, host, query]);
+
+  useEffect(() => {
+    if (!openList) return;
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target;
+      if (!(target instanceof Node)) return;
+      if (inputRef.current?.contains(target) || listRef.current?.contains(target)) return;
+      setOpenList(false);
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    return () => document.removeEventListener("pointerdown", onPointerDown);
+  }, [openList]);
+
+  const list =
+    openList && suggestions.length > 0 && box && host
+      ? createPortal(
+          <ul
+            ref={listRef}
+            data-viewer-allow=""
+            style={{
+              position: "absolute",
+              left: box.left,
+              width: box.width,
+              top: box.openUp ? undefined : box.top,
+              bottom: box.openUp ? box.bottom : undefined,
+              zIndex: 40,
+              maxHeight: 256,
+              overflowY: "auto",
+            }}
+            className="overscroll-contain rounded-md border bg-popover p-1 shadow-lg"
+          >
+            {suggestions.map((name) => (
+              <li key={name}>
+                <button
+                  type="button"
+                  className="flex w-full rounded px-2 py-1.5 text-left text-sm hover:bg-muted"
+                  onMouseDown={(event) => {
+                    event.preventDefault();
+                    setDraft(name);
+                    onChange(name);
+                    setOpenList(false);
+                  }}
+                >
+                  {name}
+                </button>
+              </li>
+            ))}
+          </ul>,
+          host,
+        )
+      : null;
+
+  return (
+    <div>
+      <Input
+        ref={inputRef}
+        value={draft}
+        className={cn(fieldClass, draft.trim() && cn("font-semibold", customerTone(draft)))}
+        autoComplete="off"
+        onChange={(event) => {
+          const name = event.target.value;
+          setDraft(name);
+          onChange(name);
+          setOpenList(true);
+        }}
+        onFocus={() => {
+          editingRef.current = true;
+          setOpenList(true);
+        }}
+        onBlur={() => {
+          editingRef.current = false;
+        }}
+        onPointerDown={() => setOpenList(true)}
       />
       {list}
     </div>
@@ -801,21 +1155,62 @@ function AddButton({ children, onClick }: { children: ReactNode; onClick: () => 
   );
 }
 
-export function PassaggioConsegneButton({ workDate }: { workDate: Date }) {
+type NoteSheet = "operative" | "suspended";
+
+export function PassaggioConsegneButton({
+  workDate,
+  dayApartmentCodes,
+}: {
+  workDate: Date;
+  dayApartmentCodes?: string[];
+}) {
   const enabled = usePassaggioConsegneEnabled();
   const queryClient = useQueryClient();
   const openToken = useNoteOperativeOpenToken();
   const seenToken = useRef(0);
   const open = useNoteOperativeOpen();
+  const [sheet, setSheet] = useState<NoteSheet>("operative");
+  const [pickerOpen, setPickerOpen] = useState(false);
   const dateKey = format(workDate, "yyyy-MM-dd");
+  const peek = useQuery<{ suspendedNotes?: Array<{ adamCode?: string; done?: boolean }> }>({
+    queryKey: ["/api/handover", "peek", dateKey],
+    enabled: enabled && Boolean(dayApartmentCodes?.length),
+    staleTime: 15_000,
+    queryFn: async () => {
+      const response = await apiRequest("GET", `/api/handover?date=${encodeURIComponent(dateKey)}&peek=1`);
+      return response.json();
+    },
+  });
+  const dayAlert = useMemo(() => {
+    if (!dayApartmentCodes?.length) return false;
+    const dayCodes = new Set<string>();
+    for (const code of dayApartmentCodes) {
+      const key = apartmentCodeKey(code);
+      if (key) dayCodes.add(key);
+    }
+    if (dayCodes.size === 0) return false;
+    return (peek.data?.suspendedNotes ?? []).some((note) => {
+      if (note.done) return false;
+      const key = apartmentCodeKey(String(note.adamCode ?? ""));
+      return Boolean(key && dayCodes.has(key));
+    });
+  }, [dayApartmentCodes, peek.data]);
+  const showClosedAlert = !open && dayAlert;
   useEffect(() => {
     if (!enabled || openToken === 0 || openToken === seenToken.current) return;
     if (noteOperativeOpenDate() !== dateKey) return;
     seenToken.current = openToken;
+    setSheet("operative");
     setNoteOperativeOpen(true);
   }, [enabled, openToken, dateKey]);
 
   if (!enabled) return null;
+
+  const chooseSheet = (next: NoteSheet) => {
+    setSheet(next);
+    setPickerOpen(false);
+    setNoteOperativeOpen(true);
+  };
 
   return (
     <>
@@ -823,13 +1218,48 @@ export function PassaggioConsegneButton({ workDate }: { workDate: Date }) {
         type="button"
         data-testid="button-passaggio-consegne"
         data-viewer-allow=""
-        title="Note Operative"
-        aria-label="Note Operative"
-        onClick={() => setNoteOperativeOpen(true)}
-        className="inline-flex h-10 w-10 items-center justify-center rounded-md border-2 border-custom-blue bg-background text-black transition-colors hover:bg-muted dark:text-white"
+        title={showClosedAlert ? "Note Operative: appartamento presente in questa giornata" : "Note Operative"}
+        aria-label={showClosedAlert ? "Note Operative: appartamento presente in questa giornata" : "Note Operative"}
+        className={cn(
+          "inline-flex h-10 w-10 items-center justify-center rounded-md border-2 bg-background text-black transition-colors hover:bg-muted dark:text-white",
+          showClosedAlert ? "border-yellow-500 bg-yellow-100 text-yellow-900 dark:bg-yellow-950/50 dark:text-yellow-200" : "border-custom-blue",
+        )}
+        onClick={() => setPickerOpen(true)}
       >
         <ClipboardList className="h-4 w-4 shrink-0" aria-hidden />
       </button>
+      <Dialog open={pickerOpen} onOpenChange={setPickerOpen}>
+        <DialogContent
+          data-viewer-allow=""
+          className="w-[min(760px,calc(100vw-2rem))] !max-w-[min(760px,calc(100vw-2rem))] gap-6 p-8 sm:rounded-2xl"
+        >
+          <DialogHeader>
+            <DialogTitle className="text-2xl">Note</DialogTitle>
+            <DialogDescription className="text-base">Scegli quale registro aprire.</DialogDescription>
+          </DialogHeader>
+          <div className="grid gap-4 sm:grid-cols-2">
+            <button
+              type="button"
+              className={cn(
+                "flex min-h-44 flex-col items-center justify-center gap-3 rounded-2xl border-2 border-green-600 bg-green-50 px-6 py-8 text-green-800 transition-colors hover:bg-green-100 dark:bg-green-950/40 dark:text-green-200 dark:hover:bg-green-950/70",
+                showClosedAlert && "border-yellow-500 bg-yellow-100 text-yellow-900 hover:bg-yellow-100 dark:bg-yellow-950/50 dark:text-yellow-200",
+              )}
+              onClick={() => chooseSheet("operative")}
+            >
+              <CalendarIcon className="h-12 w-12" aria-hidden />
+              <span className="text-xl font-semibold">Note Operative</span>
+            </button>
+            <button
+              type="button"
+              className="flex min-h-44 flex-col items-center justify-center gap-3 rounded-2xl border-2 border-purple-600 bg-purple-50 px-6 py-8 text-purple-800 transition-colors hover:bg-purple-100 dark:bg-purple-950/40 dark:text-purple-200 dark:hover:bg-purple-950/70"
+              onClick={() => chooseSheet("suspended")}
+            >
+              <Cloud className="h-12 w-12" aria-hidden />
+              <span className="text-xl font-semibold">Note Sospese</span>
+            </button>
+          </div>
+        </DialogContent>
+      </Dialog>
       <PassaggioConsegneDialog
         open={open}
         onOpenChange={(next) => {
@@ -837,6 +1267,10 @@ export function PassaggioConsegneButton({ workDate }: { workDate: Date }) {
           if (!next) void queryClient.invalidateQueries({ queryKey: ["/api/handover", "peek", dateKey] });
         }}
         workDate={workDate}
+        dayApartmentCodes={dayApartmentCodes}
+        sheet={sheet}
+        onSheetChange={setSheet}
+        dayAlert={dayAlert}
       />
     </>
   );
@@ -949,8 +1383,12 @@ function entryHasContent(bits: ReturnType<typeof readEntry>): boolean {
   return Boolean(bits.choice || bits.code || bits.street || bits.time || bits.billing || bits.reasons.length || bits.notes.length || bits.materials.length);
 }
 
-function handoverIsEmpty(doc: HandoverDoc): boolean {
+function classicHandoverIsEmpty(doc: HandoverDoc): boolean {
   return !doc.categories.some((category) => category.entries.some((entry) => entryHasContent(readEntry(category, entry))));
+}
+
+function suspendedHandoverIsEmpty(doc: HandoverDoc): boolean {
+  return !(doc.suspendedNotes ?? []).some(suspendedHasContent);
 }
 
 function groupFlow<T extends { bits: { choice: string | null } }>(_name: string, entries: T[]): T[] {
@@ -975,7 +1413,865 @@ function withNotesLast<T extends { name: string }>(items: T[]): T[] {
   return [...items.filter((item) => !isGeneralNotes(item.name)), ...items.filter((item) => isGeneralNotes(item.name))];
 }
 
-function ReadSheet({ doc }: { doc: HandoverDoc }) {
+function SuspendedDoneCheck({
+  done,
+  large,
+  disabled,
+  later,
+  onToggle,
+}: {
+  done: boolean;
+  large: boolean;
+  disabled: boolean;
+  later?: boolean;
+  onToggle: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      role="checkbox"
+      aria-checked={done}
+      disabled={disabled}
+      aria-label={done ? "Segna come non fatto" : "Segna come fatto"}
+      onClick={onToggle}
+      className={cn(
+        "inline-flex shrink-0 items-center rounded-lg transition-colors disabled:cursor-default",
+        large ? "h-9 gap-2 px-2" : "h-6 gap-1 px-1",
+        done && later
+          ? "bg-muted text-muted-foreground hover:bg-muted/80"
+          : done
+            ? "bg-green-500/15 text-green-800 hover:bg-green-500/25 dark:text-green-200"
+            : "text-foreground/80 hover:bg-muted/80",
+      )}
+    >
+      <span
+        className={cn(
+          "inline-flex items-center justify-center border-2 shadow-sm transition-all",
+          large ? "h-6 w-6 rounded-md" : "h-4 w-4 rounded-[4px]",
+          done && later
+            ? "border-muted-foreground/50 bg-muted-foreground/70 text-white"
+            : done
+              ? "border-green-600 bg-green-600 text-white dark:border-green-400 dark:bg-green-500"
+              : "border-indigo-500 bg-background dark:border-indigo-300",
+        )}
+      >
+        {done ? <Check className={large ? "h-4 w-4" : "h-3 w-3"} strokeWidth={3} /> : null}
+      </span>
+      <span className={cn("font-semibold", large ? "text-sm" : "text-[11px]")}>Fatto</span>
+    </button>
+  );
+}
+
+function apartmentCodeKey(value: string): string {
+  const trimmed = value.trim().toLowerCase();
+  const digits = trimmed.replace(/^0+/, "");
+  return digits || trimmed;
+}
+
+function matchingDaySuspendedNotes(notes: HandoverSuspendedNote[], dayApartmentCodes?: string[]): HandoverSuspendedNote[] {
+  if (!dayApartmentCodes?.length) return [];
+  const dayCodes = new Set<string>();
+  for (const code of dayApartmentCodes) {
+    const key = apartmentCodeKey(code);
+    if (key) dayCodes.add(key);
+  }
+  if (dayCodes.size === 0) return [];
+  return sortSuspendedNotes(notes.filter((note) => {
+    if (!suspendedHasContent(note) || note.done) return false;
+    const key = apartmentCodeKey(note.adamCode);
+    return Boolean(key && dayCodes.has(key));
+  }));
+}
+
+function PriorityPicker({
+  priority,
+  onChange,
+}: {
+  priority: SuspendedPriority;
+  onChange: (priority: SuspendedPriority) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  if (priority !== "base") {
+    return (
+      <button
+        type="button"
+        aria-label="Togli la priorità"
+        title="Togli la priorità"
+        className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md hover:bg-muted"
+        onClick={(event) => {
+          event.stopPropagation();
+          onChange("base");
+        }}
+      >
+        <PriorityMark priority={priority} />
+      </button>
+    );
+  }
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger asChild>
+        <button
+          type="button"
+          aria-label="Scegli la priorità"
+          title="Scegli la priorità"
+          className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-muted"
+          onClick={(event) => event.stopPropagation()}
+        >
+          <Star className="h-4 w-4" />
+        </button>
+      </PopoverTrigger>
+      <PopoverContent align="start" className="z-[80] flex w-auto gap-1 p-1" data-viewer-allow="">
+        {(["importante", "urgente"] as const).map((choice) => (
+          <button
+            key={choice}
+            type="button"
+            aria-label={suspendedPriorityLabel(choice)}
+            title={suspendedPriorityLabel(choice)}
+            className={cn(
+              "inline-flex h-9 w-9 items-center justify-center rounded-md hover:bg-muted",
+              choice === "importante" ? "bg-yellow-100 dark:bg-yellow-950/50" : "bg-red-100 dark:bg-red-950/50",
+            )}
+            onClick={() => {
+              onChange(choice);
+              setOpen(false);
+            }}
+          >
+            <PriorityMark priority={choice} />
+          </button>
+        ))}
+      </PopoverContent>
+    </Popover>
+  );
+}
+
+function shiftSuspendedGroup(notes: HandoverSuspendedNote[], activeKeys: string[], steps: number): HandoverSuspendedNote[] {
+  if (steps === 0 || activeKeys.length === 0) return notes;
+  const keySet = new Set(activeKeys);
+  const pinned = notes.filter((note) => note.pinned);
+  const loose = notes.filter((note) => !note.pinned);
+  const move = (group: HandoverSuspendedNote[]) => {
+    const picked = group.filter((note) => keySet.has(note.key));
+    if (picked.length === 0) return group;
+    const first = group.findIndex((note) => keySet.has(note.key));
+    const start = Math.max(0, Math.min(group.length - picked.length, first + steps));
+    const next = group.filter((note) => !keySet.has(note.key));
+    next.splice(start, 0, ...picked);
+    return next;
+  };
+  const movingPinned = activeKeys.every((key) => notes.find((note) => note.key === key)?.pinned);
+  return movingPinned ? [...move(pinned), ...loose] : [...pinned, ...move(loose)];
+}
+
+function SuspendedReorderDialog({
+  open,
+  notes,
+  onOpenChange,
+  onSave,
+}: {
+  open: boolean;
+  notes: HandoverSuspendedNote[];
+  onOpenChange: (open: boolean) => void;
+  onSave: (orderedKeys: string[]) => void;
+}) {
+  const [draft, setDraft] = useState<HandoverSuspendedNote[]>([]);
+  const [selected, setSelected] = useState<string[]>([]);
+  const [dragKeys, setDragKeys] = useState<string[]>([]);
+  const dragRef = useRef<{
+    keys: string[];
+    pressedKey: string;
+    startY: number;
+    origin: HandoverSuspendedNote[];
+    rowHeight: number;
+    moved: boolean;
+  } | null>(null);
+
+  const notesRef = useRef(notes);
+  notesRef.current = notes;
+  useEffect(() => {
+    if (!open) return;
+    setDraft(sortSuspendedNotes(notesRef.current.filter(suspendedHasContent), "custom"));
+    setSelected([]);
+    setDragKeys([]);
+  }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onMove = (event: PointerEvent) => {
+      const drag = dragRef.current;
+      if (!drag) return;
+      const delta = event.clientY - drag.startY;
+      if (!drag.moved && Math.abs(delta) < 10) return;
+      drag.moved = true;
+      const steps = Math.round(delta / drag.rowHeight);
+      if (steps === 0) return;
+      setDraft(shiftSuspendedGroup(drag.origin, drag.keys, steps));
+    };
+    const onUp = () => {
+      const drag = dragRef.current;
+      dragRef.current = null;
+      setDragKeys([]);
+      if (!drag || drag.moved) return;
+      setSelected((current) =>
+        current.includes(drag.pressedKey) ? current.filter((key) => key !== drag.pressedKey) : [...current, drag.pressedKey],
+      );
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
+    return () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
+    };
+  }, [open]);
+
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        if (!next) onSave(draft.map((note) => note.key));
+        onOpenChange(next);
+      }}
+    >
+      <DialogContent data-viewer-allow="" className="flex max-h-[85vh] max-w-lg flex-col gap-3">
+        <DialogHeader>
+          <DialogTitle>Ordine personalizzato</DialogTitle>
+          <DialogDescription>
+            Clicca per selezionarle, anche più di una. Trascina la riga da qualsiasi punto: il gruppo si sposta insieme. Le fissate restano in alto.
+          </DialogDescription>
+        </DialogHeader>
+        <ul className="min-h-0 flex-1 space-y-1.5 overflow-y-auto pr-1">
+          {draft.map((note, index) => {
+            const isSelected = selected.includes(note.key);
+            const isDragging = dragKeys.includes(note.key);
+            const title = note.title.trim() || note.customerName.trim() || note.adamCode.trim() || "Nota sospesa";
+            return (
+              <li
+                key={note.key}
+                className={cn(
+                  "flex touch-none select-none items-center gap-2 rounded-lg border bg-card px-2 py-2",
+                  (isSelected || isDragging) && "border-custom-blue bg-custom-blue-light",
+                  "cursor-grab active:cursor-grabbing",
+                )}
+                onPointerDown={(event) => {
+                  if (event.button !== 0) return;
+                  event.currentTarget.setPointerCapture(event.pointerId);
+                  const rowHeight = Math.max(36, event.currentTarget.getBoundingClientRect().height + 6);
+                  const chosen = selected.includes(note.key)
+                    ? selected.filter((key) => {
+                        const row = draft.find((item) => item.key === key);
+                        return Boolean(row && row.pinned === note.pinned);
+                      })
+                    : [note.key];
+                  dragRef.current = {
+                    keys: chosen.length > 0 ? chosen : [note.key],
+                    pressedKey: note.key,
+                    startY: event.clientY,
+                    origin: draft,
+                    rowHeight,
+                    moved: false,
+                  };
+                  setDragKeys(chosen.length > 0 ? chosen : [note.key]);
+                }}
+              >
+                <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-muted-foreground" aria-hidden>
+                  <GripVertical className="h-4 w-4" />
+                </span>
+                <span className="w-5 shrink-0 text-xs tabular-nums text-muted-foreground">{index + 1}</span>
+                {note.pinned ? <Pin className="h-3.5 w-3.5 shrink-0 text-custom-blue" /> : null}
+                {note.priority !== "base" ? <PriorityMark priority={note.priority} /> : null}
+                {note.adamCode.trim() ? <AdamCodeChip code={note.adamCode} /> : null}
+                <span className="min-w-0 flex-1 truncate text-sm font-medium">{title}</span>
+                {note.customerName.trim() ? <CustomerChip name={note.customerName} /> : null}
+              </li>
+            );
+          })}
+        </ul>
+        <div className="flex items-center justify-end gap-2">
+          {selected.length > 0 ? (
+            <Button
+              type="button"
+              variant="outline"
+              size="icon"
+              className="mr-auto h-9 w-9"
+              aria-label="Esci dalla selezione"
+              title="Esci dalla selezione"
+              onClick={() => setSelected([])}
+            >
+              <X className="h-4 w-4" />
+            </Button>
+          ) : null}
+          <Button
+            type="button"
+            variant="outline"
+            onClick={() => {
+              onSave(draft.map((note) => note.key));
+              onOpenChange(false);
+            }}
+          >
+            Chiudi
+          </Button>
+        </div>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function SuspendedReadSection({
+  notes,
+  onDone,
+  history = false,
+  editing = false,
+  onAdd,
+  onChange,
+  onRemove,
+  onReorder,
+}: {
+  notes: HandoverSuspendedNote[];
+  onDone?: (key: string, done: boolean) => void;
+  history?: boolean;
+  editing?: boolean;
+  onAdd?: () => void;
+  onChange?: (key: string, next: HandoverSuspendedNote) => void;
+  onRemove?: (key: string) => void;
+  onReorder?: (orderedKeys: string[]) => void;
+}) {
+  const [sortMode, setSortMode] = useState<SuspendedSort>("priority");
+  const [reorderOpen, setReorderOpen] = useState(false);
+  const [frozenKeys, setFrozenKeys] = useState<string[] | null>(null);
+  const sortModeRef = useRef(sortMode);
+  useEffect(() => {
+    if (!editing) {
+      sortModeRef.current = sortMode;
+      setFrozenKeys(null);
+      return;
+    }
+    const sortChanged = sortModeRef.current !== sortMode;
+    sortModeRef.current = sortMode;
+    setFrozenKeys((current) => {
+      if (current == null || sortChanged) return sortSuspendedNotes(notes, sortMode).map((note) => note.key);
+      const present = new Set(notes.map((note) => note.key));
+      const kept = current.filter((key) => present.has(key));
+      const added = notes.filter((note) => !kept.includes(note.key)).map((note) => note.key);
+      return [...kept, ...added];
+    });
+  }, [editing, notes, sortMode]);
+  const visible = useMemo(() => {
+    if (!editing || frozenKeys == null) {
+      return sortSuspendedNotes(editing ? notes : notes.filter(suspendedHasContent), sortMode);
+    }
+    const byKey = new Map(notes.map((note) => [note.key, note]));
+    return frozenKeys.map((key) => byKey.get(key)).filter((note): note is HandoverSuspendedNote => Boolean(note));
+  }, [editing, frozenKeys, notes, sortMode]);
+  const [openKey, setOpenKey] = useState<string | null>(null);
+  const [search, setSearch] = useState("");
+  const [priorityFilter, setPriorityFilter] = useState<"all" | SuspendedPriority>("all");
+  const [pinNote, setPinNote] = useState<HandoverSuspendedNote | null>(null);
+  const [pinOpen, setPinOpen] = useState(false);
+  const [reopenNote, setReopenNote] = useState<HandoverSuspendedNote | null>(null);
+  const [reopenOpen, setReopenOpen] = useState(false);
+  const knownKeys = useRef<Set<string> | null>(null);
+  useEffect(() => {
+    const keys = new Set(notes.map((note) => note.key));
+    if (editing && knownKeys.current) {
+      const added = notes.find((note) => !knownKeys.current?.has(note.key));
+      if (added) setOpenKey(added.key);
+    }
+    knownKeys.current = keys;
+  }, [editing, notes]);
+  const filtered = visible.filter((note) => {
+    if (editing && !suspendedHasContent(note)) return true;
+    if (priorityFilter !== "all" && note.priority !== priorityFilter) return false;
+    return suspendedMatchesSearch(note, search);
+  });
+  const addNote = () => {
+    setSearch("");
+    setPriorityFilter("all");
+    onAdd?.();
+  };
+  const columnCount = history ? 8 : 7;
+  if (visible.length === 0) {
+    return (
+      <div className="space-y-3">
+        <p className="px-1 py-6 text-center text-sm text-muted-foreground">
+          {history ? "Nessuna nota sospesa completata." : "Nessuna nota sospesa aperta."}
+        </p>
+        {editing ? (
+          <div className="flex flex-wrap items-center gap-2 px-1 py-1">
+            <AddButton onClick={addNote}>Aggiungi</AddButton>
+          </div>
+        ) : null}
+      </div>
+    );
+  }
+  return (
+    <div className="space-y-3">
+      <div className="flex flex-wrap items-end gap-2">
+        <label className="flex min-w-[180px] flex-1 flex-col gap-1 text-xs font-medium text-muted-foreground">
+          Cerca
+          <Input
+            value={search}
+            placeholder="Cliente, codice ADAM, indirizzo, note…"
+            className={fieldClass}
+            onChange={(event) => setSearch(event.target.value)}
+          />
+        </label>
+        <label className="flex min-w-[140px] flex-col gap-1 text-xs font-medium text-muted-foreground">
+          Priorità
+          <select
+            className={cn(fieldClass, "w-full rounded-md border px-2 text-foreground")}
+            value={priorityFilter}
+            onChange={(event) => setPriorityFilter(event.target.value as "all" | SuspendedPriority)}
+          >
+            <option value="all">Tutte</option>
+            <option value="urgente">Urgente</option>
+            <option value="importante">Importante</option>
+            <option value="base">Base</option>
+          </select>
+        </label>
+        <label className="flex min-w-[190px] flex-col gap-1 text-xs font-medium text-muted-foreground">
+          Riordina
+          <span className="flex items-center gap-1">
+            <select
+              className={cn(fieldClass, "w-full rounded-md border px-2 text-foreground")}
+              value={sortMode}
+              onChange={(event) => setSortMode(event.target.value as SuspendedSort)}
+            >
+              <option value="insertion">Ordine di inserimento</option>
+              <option value="customer">Ordine di Cliente</option>
+              <option value="priority">Ordine di Priorità</option>
+              <option value="custom">Ordine Personalizzato</option>
+            </select>
+            {onReorder && sortMode === "custom" ? (
+              <button
+                type="button"
+                aria-label="Modifica ordine personalizzato"
+                title="Modifica ordine personalizzato"
+                className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-md border border-border text-muted-foreground hover:bg-muted"
+                onClick={() => {
+                  setSortMode("custom");
+                  setReorderOpen(true);
+                }}
+              >
+                <Pencil className="h-4 w-4" />
+              </button>
+            ) : null}
+          </span>
+        </label>
+      </div>
+      {onReorder ? (
+        <SuspendedReorderDialog
+          open={reorderOpen}
+          notes={notes}
+          onOpenChange={setReorderOpen}
+          onSave={onReorder}
+        />
+      ) : null}
+      {filtered.length === 0 ? (
+        <p className="px-1 py-6 text-center text-sm text-muted-foreground">Nessuna nota con questa ricerca.</p>
+      ) : (
+        <div className="overflow-x-auto rounded-xl border border-border bg-card">
+          <table className="w-full table-fixed border-collapse text-left text-sm">
+            <thead className="bg-muted/60 text-xs font-semibold text-muted-foreground">
+              <tr>
+                <th className="w-8 px-1 py-2" />
+                <th className="w-[18%] px-2 py-2">Cliente</th>
+                <th className="w-[22%] px-2 py-2">Titolo</th>
+                <th className="w-24 px-2 py-2">Codice ADAM</th>
+                <th className="w-[28%] px-2 py-2">Indirizzo</th>
+                <th className="w-16 px-2 py-2">Richiesta</th>
+                {history ? <th className="w-20 px-2 py-2">Completata</th> : null}
+                <th className="w-[4.5rem] px-1 py-2">Fatto</th>
+              </tr>
+            </thead>
+            <tbody>
+              {filtered.map((note) => {
+                const closed = openKey !== note.key;
+                const title = note.title.trim();
+                return (
+                  <Fragment key={note.key}>
+                    <tr
+                      className={cn(
+                        "cursor-pointer border-t border-border align-middle",
+                        suspendedRowTone(note, history),
+                      )}
+                      onClick={() => setOpenKey((current) => (editing ? note.key : current === note.key ? null : note.key))}
+                    >
+                      <td className="px-1 py-1.5">
+                        {editing ? (
+                          <button
+                            type="button"
+                            aria-expanded={!closed}
+                            aria-label={closed ? "Apri nota sospesa" : "Chiudi nota sospesa"}
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              setOpenKey((current) => (current === note.key ? null : note.key));
+                            }}
+                            className="inline-flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground hover:bg-muted"
+                          >
+                            <Pencil className="h-3.5 w-3.5" />
+                          </button>
+                        ) : note.pinned && !history && note.priority !== "base" ? (
+                          <span className="inline-flex h-7 w-7 items-center justify-center" aria-label="Nota fissata con priorità">
+                            <Pin
+                              className={cn(
+                                "h-3.5 w-3.5",
+                                note.priority === "urgente" ? "text-red-500" : "text-yellow-500",
+                              )}
+                            />
+                          </span>
+                        ) : note.priority !== "base" ? (
+                          <span className="inline-flex h-7 w-7 items-center justify-center">
+                            <PriorityMark priority={note.priority} />
+                          </span>
+                        ) : note.pinned && !history ? (
+                          <span className="inline-flex h-7 w-7 items-center justify-center" aria-label="Nota fissata">
+                            <Pin className="h-3.5 w-3.5 text-custom-blue" />
+                          </span>
+                        ) : (
+                          <span className="inline-flex h-7 w-7" />
+                        )}
+                      </td>
+                      <td className="px-2 py-1.5 align-top">
+                        {editing ? (
+                          <CustomerNameField
+                            value={note.customerName}
+                            onChange={(customerName) => onChange?.(note.key, { ...note, customerName })}
+                          />
+                        ) : (
+                          <CustomerChip name={note.customerName} />
+                        )}
+                      </td>
+                      <td className="px-2 py-1.5">
+                        <div className="flex min-w-0 items-center gap-1.5">
+                          {editing ? (
+                            <Input
+                              className={cn(fieldClass, "h-8 min-w-0 flex-1 px-2 font-semibold uppercase")}
+                              value={note.title}
+                              onChange={(event) => onChange?.(note.key, { ...note, title: event.target.value.toLocaleUpperCase("it") })}
+                            />
+                          ) : (
+                            <button
+                              type="button"
+                              aria-expanded={!closed}
+                              className="block min-h-7 min-w-0 flex-1 truncate text-left font-semibold tracking-wide"
+                              title={title || undefined}
+                            >
+                              {title}
+                            </button>
+                          )}
+                        </div>
+                      </td>
+                      <td className="px-2 py-1.5">
+                        {editing ? (
+                          <AdamCodeField
+                            addressOnly
+                            value={note.adamCode}
+                            onCodice={(codice, via, customerName) => onChange?.(note.key, {
+                              ...note,
+                              adamCode: codice,
+                              addressClient: via ?? note.addressClient,
+                              customerName: customerName ?? note.customerName,
+                            })}
+                          />
+                        ) : (
+                          <AdamCodeChip code={note.adamCode} />
+                        )}
+                      </td>
+                      <td className="whitespace-normal break-words px-2 py-1.5 align-top">
+                        {editing ? (
+                          <Input
+                            className={cn(fieldClass, "h-8 px-2")}
+                            value={note.addressClient}
+                            onChange={(event) => onChange?.(note.key, { ...note, addressClient: event.target.value })}
+                          />
+                        ) : (
+                          note.addressClient.trim() || "—"
+                        )}
+                      </td>
+                      <td className="whitespace-nowrap px-2 py-1.5" title={`Data richiesta: ${formatNoteDate(note.requestedDate)}`}>
+                        {formatShortNoteDate(note.requestedDate)}
+                      </td>
+                      {history ? (
+                        <td className="whitespace-nowrap px-2 py-1.5" title={note.completedDate ? `Data completamento: ${formatNoteDate(note.completedDate)}` : undefined}>
+                          {note.completedDate ? formatShortNoteDate(note.completedDate) : "—"}
+                        </td>
+                      ) : null}
+                      <td className="px-2 py-1.5" onClick={(event) => event.stopPropagation()}>
+                        <SuspendedDoneCheck
+                          done={note.done}
+                          large={false}
+                          disabled={!onDone || editing}
+                          onToggle={() => {
+                            if (history && note.done) {
+                              setReopenNote(note);
+                              setReopenOpen(true);
+                              return;
+                            }
+                            if (!note.done && note.pinned) {
+                              setPinNote(note);
+                              setPinOpen(true);
+                              return;
+                            }
+                            onDone?.(note.key, !note.done);
+                          }}
+                        />
+                      </td>
+                    </tr>
+                    {!closed ? (
+                      <tr className={cn(suspendedRowTone(note, history) || "bg-muted/30")}>
+                        <td colSpan={columnCount} className="px-3 py-2">
+                          {editing ? (
+                            <div className="space-y-2" onClick={(event) => event.stopPropagation()}>
+                              <Textarea
+                                value={note.notes}
+                                placeholder="Note"
+                                onChange={(event) => onChange?.(note.key, { ...note, notes: event.target.value })}
+                                className="min-h-[56px] resize-y border-border/70 text-sm shadow-none"
+                              />
+                              <div className="flex items-center justify-end gap-1">
+                                {!history ? (
+                                  <button
+                                    type="button"
+                                    aria-pressed={note.pinned}
+                                    aria-label={note.pinned ? "Togli dalle fissate" : "Fissa la nota"}
+                                    title={note.pinned ? "Togli dalle fissate" : "Fissa la nota"}
+                                    className={cn(
+                                      "inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md border-2",
+                                      note.pinned
+                                        ? "border-custom-blue bg-custom-blue-light text-custom-blue"
+                                        : "border-border bg-background text-muted-foreground hover:bg-muted",
+                                    )}
+                                    onClick={() => onChange?.(note.key, { ...note, pinned: !note.pinned })}
+                                  >
+                                    <Pin className="h-3.5 w-3.5" />
+                                  </button>
+                                ) : null}
+                                <PriorityPicker
+                                  priority={note.priority}
+                                  onChange={(priority) => onChange?.(note.key, { ...note, priority })}
+                                />
+                                <Button type="button" variant="ghost" size="sm" className="h-8 px-2 text-muted-foreground" onClick={() => onRemove?.(note.key)}>
+                                  <Trash2 className="mr-1.5 h-3.5 w-3.5" />
+                                  Rimuovi
+                                </Button>
+                              </div>
+                            </div>
+                          ) : (
+                            <>
+                              {note.notes.trim() ? (
+                                <p className="whitespace-pre-wrap text-sm leading-5 text-foreground">{note.notes.trim()}</p>
+                              ) : (
+                                <p className="text-sm text-muted-foreground">Nessun testo.</p>
+                              )}
+                              <div className="mt-2 flex flex-wrap justify-end gap-x-3 text-xs font-medium text-muted-foreground">
+                                <span title={`Data richiesta: ${formatNoteDate(note.requestedDate)}`}>{formatWeekdayNoteDate(note.requestedDate)}</span>
+                                {history && note.completedDate ? (
+                                  <span title={`Data completamento: ${formatNoteDate(note.completedDate)}`}>
+                                    Completata il {formatNoteDate(note.completedDate)}
+                                  </span>
+                                ) : null}
+                              </div>
+                            </>
+                          )}
+                        </td>
+                      </tr>
+                    ) : null}
+                  </Fragment>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+      {editing ? (
+        <div className="flex flex-wrap items-center gap-2 px-1 py-1">
+          <AddButton onClick={addNote}>Aggiungi</AddButton>
+        </div>
+      ) : null}
+      <AlertDialog open={pinOpen} onOpenChange={setPinOpen}>
+        <AlertDialogContent data-viewer-allow="">
+          <AlertDialogHeader>
+            <AlertDialogTitle>Nota fissata</AlertDialogTitle>
+            <AlertDialogDescription>
+              Questa nota è fissata. Sei sicuro di volerla segnare come completata?
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Annulla</AlertDialogCancel>
+            <AlertDialogAction
+              onClick={() => {
+                if (pinNote) onDone?.(pinNote.key, true);
+                setPinOpen(false);
+              }}
+            >
+              Segna come completata
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+      <AlertDialog open={reopenOpen} onOpenChange={setReopenOpen}>
+        <AlertDialogContent data-viewer-allow="">
+          <AlertDialogHeader>
+            <AlertDialogTitle>Nota già completata</AlertDialogTitle>
+            <AlertDialogDescription>
+              {reopenNote?.completedDate
+                ? `Questa nota è già stata completata il ${formatNoteDate(reopenNote.completedDate)}. Sei sicuro di volerla riaprire?`
+                : "Questa nota è già stata completata. Sei sicuro di volerla riaprire?"}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Annulla</AlertDialogCancel>
+            <AlertDialogAction
+              onClick={() => {
+                if (reopenNote) onDone?.(reopenNote.key, false);
+                setReopenOpen(false);
+              }}
+            >
+              Riapri
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </div>
+  );
+}
+
+function OperativeSuspendedSection({
+  notes,
+  onDone,
+  glow = false,
+}: {
+  notes: HandoverSuspendedNote[];
+  onDone?: (key: string, done: boolean) => void;
+  glow?: boolean;
+}) {
+  const visible = sortSuspendedNotes(notes.filter(suspendedHasContent));
+  const [open, setOpen] = useState(true);
+  const [openKey, setOpenKey] = useState<string | null>(null);
+  const [pinNote, setPinNote] = useState<HandoverSuspendedNote | null>(null);
+  const [pinOpen, setPinOpen] = useState(false);
+  if (visible.length === 0) return null;
+  const tone = noteSuspendedTone();
+  return (
+    <section
+      id={`handover-cat-${SUSPENDED_NOTES_CATEGORY_ID}`}
+      className={cn(
+        "scroll-mt-14 overflow-hidden rounded-xl border bg-card shadow-sm",
+        glow ? "note-suspended-shine" : tone.border,
+      )}
+    >
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={() => setOpen((value) => !value)}
+        className={cn(
+          "flex w-full items-center gap-2 px-3 py-1.5 text-left",
+          tone.header,
+          open && "border-b",
+          glow ? "border-yellow-400" : tone.border,
+        )}
+      >
+        <ChevronDown className={cn("h-3.5 w-3.5 shrink-0 transition-transform", tone.title, !open && "-rotate-90")} />
+        <h3 className={cn("text-sm font-semibold", tone.title)}>Note Sospese</h3>
+        <span className="ml-auto rounded-full bg-background px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground ring-1 ring-border/80">
+          {visible.length}
+        </span>
+      </button>
+      {open ? (
+        <ul>
+          {visible.map((note) => {
+            const closed = openKey !== note.key;
+            const title = note.title.trim();
+            const customer = note.customerName.trim();
+            const address = note.addressClient.trim();
+            const text = note.notes.trim();
+            return (
+              <li
+                key={note.id ?? note.key}
+                className={cn(
+                  "border-b border-border/50 last:border-b-0",
+                  closed ? "px-2.5 py-1.5" : "px-3 py-2",
+                  suspendedRowTone(note, false),
+                )}
+              >
+                <div className={cn("flex items-center", closed ? "gap-1.5" : "gap-2")}>
+                  <button
+                    type="button"
+                    aria-expanded={!closed}
+                    aria-label={closed ? "Apri nota sospesa" : "Chiudi nota sospesa"}
+                    onClick={() => setOpenKey((current) => (current === note.key ? null : note.key))}
+                    className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
+                  >
+                    <ChevronDown className={cn("shrink-0 text-muted-foreground transition-transform", closed ? "h-3.5 w-3.5 -rotate-90" : "h-4 w-4")} />
+                    {note.priority !== "base" ? <PriorityMark priority={note.priority} /> : null}
+                    {note.adamCode.trim() ? <AdamCodeChip code={note.adamCode} /> : null}
+                    {customer ? <CustomerChip name={customer} /> : null}
+                    {address ? <span className="min-w-0 truncate text-xs leading-4 text-foreground/80">{address}</span> : null}
+                    {title ? <span className="min-w-0 truncate text-xs font-semibold leading-4 tracking-wide">{title}</span> : null}
+                    <span
+                      className="ml-auto shrink-0 text-[10px] tabular-nums text-muted-foreground"
+                      title={`Data richiesta: ${formatNoteDate(note.requestedDate)}`}
+                    >
+                      {formatShortNoteDate(note.requestedDate)}
+                    </span>
+                  </button>
+                  <SuspendedDoneCheck
+                    done={note.done}
+                    large={!closed}
+                    disabled={!onDone}
+                    onToggle={() => {
+                      if (!note.done && note.pinned) {
+                        setPinNote(note);
+                        setPinOpen(true);
+                        return;
+                      }
+                      onDone?.(note.key, !note.done);
+                    }}
+                  />
+                </div>
+                {!closed && text ? (
+                  <p className="mt-1.5 whitespace-pre-wrap pl-6 text-sm leading-5 text-foreground">{text}</p>
+                ) : null}
+              </li>
+            );
+          })}
+        </ul>
+      ) : null}
+      <AlertDialog open={pinOpen} onOpenChange={setPinOpen}>
+        <AlertDialogContent data-viewer-allow="">
+          <AlertDialogHeader>
+            <AlertDialogTitle>Nota fissata</AlertDialogTitle>
+            <AlertDialogDescription>
+              Questa nota è fissata. Sei sicuro di volerla segnare come completata?
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Annulla</AlertDialogCancel>
+            <AlertDialogAction
+              onClick={() => {
+                if (pinNote) onDone?.(pinNote.key, true);
+                setPinOpen(false);
+              }}
+            >
+              Segna come completata
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </section>
+  );
+}
+
+function ReadSheet({
+  doc,
+  daySuspendedNotes,
+  onSuspendedDone,
+}: {
+  doc: HandoverDoc;
+  daySuspendedNotes?: HandoverSuspendedNote[];
+  onSuspendedDone?: (key: string, done: boolean) => void;
+}) {
   const structures = useContext(ActiveStructuresContext);
   const premiumByCode = useMemo(() => {
     const map = new Map<string, boolean>();
@@ -1014,7 +2310,16 @@ function ReadSheet({ doc }: { doc: HandoverDoc }) {
     return () => row.removeEventListener("wheel", onWheel);
   }, [sections.length]);
 
-  if (sections.length === 0) {
+  const suspendedVisible = daySuspendedNotes ?? [];
+  const [suspendedGlow, setSuspendedGlow] = useState(suspendedVisible.length > 0);
+  useEffect(() => {
+    if (suspendedVisible.length === 0) return;
+    setSuspendedGlow(true);
+    const timer = window.setTimeout(() => setSuspendedGlow(false), 2200);
+    return () => window.clearTimeout(timer);
+  }, [suspendedVisible.length]);
+
+  if (sections.length === 0 && suspendedVisible.length === 0) {
     return (
       <div className="mt-4 rounded-2xl border border-dashed border-border/80 bg-card px-6 py-14 text-center">
         <p className="text-sm font-medium text-foreground">Nessuna voce per questa data</p>
@@ -1027,6 +2332,18 @@ function ReadSheet({ doc }: { doc: HandoverDoc }) {
     <div className="space-y-4">
       <nav className="sticky top-0 z-10 -mx-5 border-b border-border/70 bg-background/95 px-5 py-2 backdrop-blur">
         <div ref={indexRef} className="scrollbar-hide flex gap-1.5 overflow-x-auto">
+          {suspendedVisible.length > 0 ? (
+            <button
+              type="button"
+              className={cn(
+                "shrink-0 whitespace-nowrap rounded-full border px-2.5 py-1 text-xs font-semibold hover:opacity-80",
+                noteSuspendedTone().chip,
+              )}
+              onClick={() => document.getElementById(`handover-cat-${SUSPENDED_NOTES_CATEGORY_ID}`)?.scrollIntoView({ behavior: "smooth", block: "start" })}
+            >
+              Note Sospese
+            </button>
+          ) : null}
           {sections.map(({ category }) => (
             <button
               key={category.id}
@@ -1042,6 +2359,7 @@ function ReadSheet({ doc }: { doc: HandoverDoc }) {
           ))}
         </div>
       </nav>
+      <OperativeSuspendedSection notes={suspendedVisible} onDone={onSuspendedDone} glow={suspendedGlow} />
       {sections.map(({ category, entries }) => (
         <section id={`handover-cat-${category.id}`} key={category.id} className={cn("scroll-mt-14 overflow-hidden rounded-2xl border-2 bg-card shadow-sm", noteCategoryTone(category.id, category.dayOnly).border)}>
           <header className={cn("flex items-center justify-between gap-3 border-b px-4 py-2.5", noteCategoryTone(category.id, category.dayOnly).header, noteCategoryTone(category.id, category.dayOnly).border)}>
@@ -1168,6 +2486,25 @@ function ReadSheet({ doc }: { doc: HandoverDoc }) {
   );
 }
 
+function decorateSuspendedNote(note: HandoverSuspendedNote, fallbackDate: string): HandoverSuspendedNote {
+  const priority = note.priority === "importante" || note.priority === "urgente" ? note.priority : "base";
+  return {
+    id: note.id,
+    key: note.key || (note.id != null ? `id-${note.id}` : uid()),
+    title: String(note.title ?? "").toLocaleUpperCase("it"),
+    notes: String(note.notes ?? ""),
+    customerName: String(note.customerName ?? ""),
+    adamCode: String(note.adamCode ?? ""),
+    addressClient: String(note.addressClient ?? ""),
+    priority,
+    pinned: note.pinned === true,
+    sortOrder: Number(note.sortOrder) || 0,
+    requestedDate: String(note.requestedDate ?? fallbackDate ?? ""),
+    completedDate: note.completedDate ? String(note.completedDate) : null,
+    done: note.done === true,
+  };
+}
+
 function decorate(raw: HandoverDoc): HandoverDoc {
   const deletable = (value: unknown) => value === true || value === 1;
   return {
@@ -1184,7 +2521,52 @@ function decorate(raw: HandoverDoc): HandoverDoc {
         materials: (entry.materials ?? []).map((line) => ({ ...line, packageId: line.packageId ?? null })),
       })),
     })),
+    suspendedNotes: (raw.suspendedNotes ?? []).map((note) => decorateSuspendedNote(note, raw.date)),
+    suspendedHistory: (raw.suspendedHistory ?? []).map((note) => decorateSuspendedNote(note, raw.date)),
   };
+}
+
+function assignSuspendedIds(local: HandoverSuspendedNote[], server: HandoverSuspendedNote[] | undefined): HandoverSuspendedNote[] {
+  if (!Array.isArray(server)) return local;
+  const unused = [...local];
+  const synced = server.map((note) => {
+    const decorated = decorateSuspendedNote(note, note.requestedDate);
+    const index = unused.findIndex((item) => item.id != null && item.id === note.id);
+    const freshIndex = index >= 0 ? index : unused.findIndex((item) => item.id == null && suspendedHasContent(item));
+    if (freshIndex < 0) return decorated;
+    const match = unused.splice(freshIndex, 1)[0];
+    return { ...decorated, key: match.key };
+  });
+  return [...synced, ...unused.filter((note) => note.id == null)];
+}
+
+function stampSuspendedIds(local: HandoverSuspendedNote[], server: HandoverSuspendedNote[] | undefined): HandoverSuspendedNote[] {
+  if (!Array.isArray(server)) return local;
+  const unused = server.map((note) => decorateSuspendedNote(note, note.requestedDate));
+  const stamped = local.map((note) => {
+    if (note.id == null) return note;
+    const index = unused.findIndex((item) => item.id === note.id);
+    if (index < 0) return note;
+    const match = unused.splice(index, 1)[0];
+    return {
+      ...note,
+      id: match.id,
+      requestedDate: match.requestedDate || note.requestedDate,
+      completedDate: match.completedDate,
+    };
+  });
+  return stamped.map((note) => {
+    if (note.id != null || !suspendedHasContent(note)) return note;
+    const index = unused.findIndex((item) => item.id != null);
+    if (index < 0) return note;
+    const match = unused.splice(index, 1)[0];
+    return {
+      ...note,
+      id: match.id,
+      requestedDate: match.requestedDate || note.requestedDate,
+      completedDate: match.completedDate,
+    };
+  });
 }
 
 function mergeCatalog(doc: HandoverDoc, materials: CatalogMaterial[]): HandoverDoc {
@@ -1206,9 +2588,26 @@ function mergeCatalog(doc: HandoverDoc, materials: CatalogMaterial[]): HandoverD
   };
 }
 
+function suspendedPayload(note: HandoverSuspendedNote) {
+  return {
+    id: note.id,
+    title: note.title,
+    notes: note.notes,
+    customerName: note.customerName,
+    adamCode: note.adamCode,
+    addressClient: note.addressClient,
+    priority: note.priority,
+    pinned: note.pinned,
+    sortOrder: note.sortOrder,
+    done: note.done,
+  };
+}
+
 function toPayload(doc: HandoverDoc) {
   return {
     date: doc.date,
+    suspendedNotes: (doc.suspendedNotes ?? []).filter(suspendedHasContent).map(suspendedPayload),
+    suspendedHistory: (doc.suspendedHistory ?? []).filter(suspendedHasContent).map(suspendedPayload),
     categories: doc.categories.map((category) => ({
       id: category.id,
       entries: category.entries.map((entry) => ({
@@ -1436,12 +2835,21 @@ function PassaggioConsegneDialog({
   open,
   onOpenChange,
   workDate,
+  dayApartmentCodes,
+  sheet,
+  onSheetChange,
+  dayAlert,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   workDate: Date;
+  dayApartmentCodes?: string[];
+  sheet: NoteSheet;
+  onSheetChange: (sheet: NoteSheet) => void;
+  dayAlert: boolean;
 }) {
   const { toast } = useToast();
+  const queryClient = useQueryClient();
   const [date, setDate] = useState<Date>(() => startOfDay(workDate));
   const [mode, setMode] = useState<"read" | "edit">("read");
   const wasOpen = useRef(false);
@@ -1453,11 +2861,12 @@ function PassaggioConsegneDialog({
   const [loadError, setLoadError] = useState<string | null>(null);
   const [status, setStatus] = useState<"saving" | "saved" | "error" | null>(null);
   const [reloadToken, setReloadToken] = useState(0);
+  const [suspendedHistoryOpen, setSuspendedHistoryOpen] = useState(false);
   const preferEdit = useRef(false);
   const layout = useNoteOperativeLayout();
   const wideEnough = useNoteOperativeWideEnough();
   const dockHost = useNoteOperativeDockHost();
-  const wantsDock = open && layout === "docked" && wideEnough;
+  const wantsDock = open && sheet === "operative" && layout === "docked" && wideEnough;
   const docked = wantsDock && dockHost != null;
   const key = dateKey(date);
   const keyRef = useRef(key);
@@ -1477,8 +2886,8 @@ function PassaggioConsegneDialog({
   const tail = useRef(Promise.resolve());
   const renameTimers = useRef(new Map<number, number>());
   const renameOrigin = useRef(new Map<number, string>());
-  const structuresQuery = useQuery<{ structures: ActiveStructure[] }>({
-    queryKey: ["/api/active-adam-structures", "alias", "premium"],
+  const structuresQuery = useQuery<{ structures: ActiveStructure[]; customers?: string[] }>({
+    queryKey: ["/api/active-adam-structures", "alias", "premium", "customer"],
     enabled: open,
     staleTime: 10 * 60 * 1000,
     queryFn: async () => {
@@ -1487,6 +2896,7 @@ function PassaggioConsegneDialog({
     },
   });
   const structures = structuresQuery.data?.structures ?? [];
+  const customers = structuresQuery.data?.customers ?? [];
 
   const enqueue = (task: () => Promise<unknown>) => {
     const run = tail.current.then(task, task);
@@ -1497,12 +2907,14 @@ function PassaggioConsegneDialog({
     return run;
   };
 
-  const persist = async (snapshot: HandoverDoc): Promise<boolean> => {
+  const persist = async (snapshot: HandoverDoc, gen?: number): Promise<boolean> => {
     setStatus("saving");
     try {
       const response = await apiRequest("PUT", "/api/handover", toPayload(snapshot));
       const body = (await response.json()) as {
         materials?: CatalogMaterial[];
+        suspendedNotes?: HandoverSuspendedNote[];
+        suspendedHistory?: HandoverSuspendedNote[];
         lockedTaskIds?: number[];
         releasedTaskIds?: number[];
       };
@@ -1514,10 +2926,21 @@ function PassaggioConsegneDialog({
           releasedTaskIds: Array.isArray(body.releasedTaskIds) ? body.releasedTaskIds : [],
         },
       }));
-      const apply = (current: HandoverDoc | null) => (current && current.date === snapshot.date ? mergeCatalog(current, materials) : current);
+      const keepLocal = gen != null && editGen.current !== gen;
+      const apply = (current: HandoverDoc | null) => {
+        if (!current || current.date !== snapshot.date) return current;
+        const merged = mergeCatalog(current, materials);
+        const sync = keepLocal ? stampSuspendedIds : assignSuspendedIds;
+        return {
+          ...merged,
+          suspendedNotes: sync(merged.suspendedNotes ?? [], body.suspendedNotes),
+          suspendedHistory: sync(merged.suspendedHistory ?? [], body.suspendedHistory),
+        };
+      };
       latest.current = apply(latest.current);
       setDoc((current) => apply(current));
       setStatus("saved");
+      void queryClient.invalidateQueries({ queryKey: ["/api/handover", "peek", snapshot.date] });
       return true;
     } catch (error) {
       setStatus("error");
@@ -1540,7 +2963,7 @@ function PassaggioConsegneDialog({
         const snapshot = latest.current;
         if (!snapshot || snapshot.date !== keyRef.current || editGen.current !== gen) return;
         dirty.current = false;
-        const ok = await persist(snapshot);
+        const ok = await persist(snapshot, gen);
         if (editGen.current !== gen && latest.current?.date === snapshot.date) {
           scheduleSave();
           return;
@@ -1674,6 +3097,88 @@ function PassaggioConsegneDialog({
           category.id !== categoryId ? category : { ...category, entries: [...category.entries, blankEntry(preset)] },
         ),
       }),
+      true,
+    );
+  };
+
+  const addSuspendedNote = () => {
+    writeDoc(
+      (current) => ({
+        ...current,
+        suspendedNotes: [
+          ...(current.suspendedNotes ?? []),
+          {
+            ...blankSuspendedNote(current.date),
+            sortOrder: Math.max(0, ...(current.suspendedNotes ?? []).map((note) => note.sortOrder || 0)) + 10,
+          },
+        ],
+      }),
+      true,
+    );
+  };
+
+  const patchSuspendedNote = (noteKey: string, next: HandoverSuspendedNote) => {
+    writeDoc(
+      (current) => ({
+        ...current,
+        suspendedNotes: (current.suspendedNotes ?? []).map((note) => (note.key === noteKey ? next : note)),
+      }),
+      true,
+    );
+  };
+
+  const reorderSuspendedNotes = (orderedKeys: string[]) => {
+    const order = new Map(orderedKeys.map((key, index) => [key, (index + 1) * 10]));
+    writeDoc(
+      (current) => ({
+        ...current,
+        suspendedNotes: (current.suspendedNotes ?? []).map((note) =>
+          order.has(note.key) ? { ...note, sortOrder: order.get(note.key) ?? note.sortOrder } : note,
+        ),
+      }),
+      true,
+    );
+  };
+
+  const removeSuspendedNote = (noteKey: string) => {
+    writeDoc(
+      (current) => ({
+        ...current,
+        suspendedNotes: (current.suspendedNotes ?? []).filter((note) => note.key !== noteKey),
+      }),
+      true,
+    );
+  };
+
+  const markSuspendedDone = (noteKey: string, done: boolean) => {
+    const today = romeTodayKey();
+    writeDoc(
+      (current) => {
+        const open = current.suspendedNotes ?? [];
+        const history = current.suspendedHistory ?? [];
+        if (done) {
+          const note = open.find((item) => item.key === noteKey);
+          if (!note) return current;
+          return {
+            ...current,
+            suspendedNotes: open.map((item) => (item.key === noteKey ? { ...item, done: true, completedDate: today } : item)),
+          };
+        }
+        const openNote = open.find((item) => item.key === noteKey);
+        if (openNote) {
+          return {
+            ...current,
+            suspendedNotes: open.map((item) => (item.key === noteKey ? { ...item, done: false, completedDate: null } : item)),
+          };
+        }
+        const note = history.find((item) => item.key === noteKey);
+        if (!note) return current;
+        return {
+          ...current,
+          suspendedNotes: [{ ...note, done: false, completedDate: null }, ...open],
+          suspendedHistory: history.filter((item) => item.key !== noteKey),
+        };
+      },
       true,
     );
   };
@@ -1835,7 +3340,7 @@ function PassaggioConsegneDialog({
       const date = keyRef.current;
       try {
         const response = await apiRequest("POST", "/api/handover/categories", { date, name: "Nuova categoria" });
-        const category = decorate({ date, title: "", maxExtraCategories: 0, materials: [], packages: [], categories: [((await response.json()) as HandoverCategory)] }).categories[0];
+        const category = decorate({ date, title: "", maxExtraCategories: 0, materials: [], packages: [], categories: [((await response.json()) as HandoverCategory)], suspendedNotes: [] }).categories[0];
         if (!category || latest.current?.date !== date) return;
         const next = { ...latest.current, categories: [...latest.current.categories, category] };
         latest.current = next;
@@ -1879,7 +3384,7 @@ function PassaggioConsegneDialog({
         dirty.current = false;
         setDoc(data);
         setStatus("saved");
-        if (handoverIsEmpty(data)) setMode("read");
+        if (classicHandoverIsEmpty(data)) setMode("read");
       } catch (error) {
         toast({
           title: "Note Operative",
@@ -1893,8 +3398,26 @@ function PassaggioConsegneDialog({
   const globals = doc?.categories.filter((category) => !category.dayOnly && !isGeneralNotes(category.name)) ?? [];
   const notes = doc?.categories.filter((category) => !category.dayOnly && isGeneralNotes(category.name)) ?? [];
   const custom = doc?.categories.filter((category) => category.dayOnly) ?? [];
-  const dayIsEmpty = doc != null && handoverIsEmpty(doc);
+  const classicEmpty = doc != null && classicHandoverIsEmpty(doc);
+  const suspendedEmpty = doc != null && suspendedHandoverIsEmpty(doc);
+  const daySuspendedNotes = useMemo(() => {
+    if (!doc || dateKey(date) !== dateKey(workDate)) return [];
+    return matchingDaySuspendedNotes(doc.suspendedNotes ?? [], dayApartmentCodes);
+  }, [date, dayApartmentCodes, doc, workDate]);
+  const pageEmpty = sheet === "operative" ? classicEmpty && daySuspendedNotes.length === 0 : suspendedEmpty;
+  const sheetTitle = sheet === "operative" ? "Note Operative" : "Note Sospese";
   const statusLabel = status === "saving" ? "Salvataggio…" : status === "saved" ? "Salvato" : status === "error" ? "Non salvato" : "";
+
+  const dropEmptySuspended = () => {
+    const current = latest.current;
+    if (!current) return;
+    const suspendedNotes = (current.suspendedNotes ?? []).filter(suspendedHasContent);
+    const suspendedHistory = (current.suspendedHistory ?? []).filter(suspendedHasContent);
+    if (suspendedNotes.length === (current.suspendedNotes ?? []).length && suspendedHistory.length === (current.suspendedHistory ?? []).length) return;
+    const next = { ...current, suspendedNotes, suspendedHistory };
+    latest.current = next;
+    setDoc(next);
+  };
 
   const requestLeave = (target: { kind: "read" } | { kind: "close" } | { kind: "date"; date: Date } | { kind: "tomorrow" }) => {
     if (dirty.current && latest.current) {
@@ -1904,6 +3427,7 @@ function PassaggioConsegneDialog({
       editGen.current += 1;
       void enqueue(() => persist(snapshot));
     }
+    dropEmptySuspended();
     if (target.kind === "read") setMode("read");
     if (target.kind === "close") {
       preferEdit.current = false;
@@ -1918,7 +3442,7 @@ function PassaggioConsegneDialog({
     }
   };
 
-  const sheet = (
+  const sheetBody = (
     <>
           <DialogHeader className="space-y-4 border-b bg-card px-5 py-4 text-left">
             <div className="flex items-start justify-between gap-3">
@@ -1928,9 +3452,9 @@ function PassaggioConsegneDialog({
                 </span>
                 <div className="min-w-0">
                   {docked ? (
-                    <h2 className="text-lg font-semibold">Note Operative</h2>
+                    <h2 className="text-lg font-semibold">{sheetTitle}</h2>
                   ) : (
-                    <DialogTitle className="text-lg font-semibold">Note Operative</DialogTitle>
+                    <DialogTitle className="text-lg font-semibold">{sheetTitle}</DialogTitle>
                   )}
                   {statusLabel ? (
                     docked ? (
@@ -1944,23 +3468,26 @@ function PassaggioConsegneDialog({
                 </div>
               </div>
               <div className="flex shrink-0 items-center gap-1">
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon"
-                  data-viewer-allow=""
-                  aria-label={docked ? "Torna alle note fluttuanti" : "Fissa le note a destra"}
-                  title={docked ? "Torna alle note fluttuanti" : "Fissa le note a destra"}
-                  onClick={() => setNoteOperativeLayout(docked ? "floating" : "docked")}
-                >
-                  {docked ? <PinOff className="h-4 w-4" /> : <Pin className="h-4 w-4" />}
-                </Button>
+                {sheet === "operative" ? (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    data-viewer-allow=""
+                    aria-label={docked ? "Torna alle note fluttuanti" : "Fissa le note a destra"}
+                    title={docked ? "Torna alle note fluttuanti" : "Fissa le note a destra"}
+                    onClick={() => setNoteOperativeLayout(docked ? "floating" : "docked")}
+                  >
+                    {docked ? <PinOff className="h-4 w-4" /> : <Pin className="h-4 w-4" />}
+                  </Button>
+                ) : null}
                 <Button type="button" variant="ghost" size="icon" aria-label="Chiudi" onClick={() => requestLeave({ kind: "close" })}>
                   <X className="h-4 w-4" />
                 </Button>
               </div>
             </div>
             <div className="flex items-center gap-2">
+              {sheet === "operative" ? (
               <div className="flex shrink-0 items-center gap-1">
                 <Button
                   type="button"
@@ -2004,9 +3531,9 @@ function PassaggioConsegneDialog({
                   <ChevronRight className="h-4 w-4" />
                 </Button>
               </div>
-              {!dayIsEmpty || mode === "edit" ? (
-                <div className="ml-auto flex shrink-0 items-center justify-end gap-2">
-                  {mode === "read" && !dayIsEmpty ? (
+              ) : null}
+              <div className="ml-auto flex shrink-0 items-center justify-end gap-2">
+                  {mode === "read" && !pageEmpty && !(sheet === "suspended" && suspendedHistoryOpen) ? (
                     <Button
                       type="button"
                       size="icon"
@@ -2023,7 +3550,26 @@ function PassaggioConsegneDialog({
                       <FileText className="h-4 w-4" />
                     </Button>
                   ) : null}
-                  {dayIsEmpty ? null : (
+                  {!docked && mode === "read" ? (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      className={cn(
+                        "h-8 border-2 border-purple-600 bg-background text-purple-700 hover:border-purple-600 hover:bg-purple-50 hover:text-purple-700 dark:text-purple-300 dark:hover:bg-purple-950/40",
+                        sheet === "suspended" && dayAlert && "border-yellow-500 bg-yellow-100 text-yellow-900 hover:border-yellow-500 hover:bg-yellow-100 hover:text-yellow-900 dark:bg-yellow-950/50 dark:text-yellow-200",
+                      )}
+                      onClick={() => {
+                        const next = sheet === "operative" ? "suspended" : "operative";
+                        onSheetChange(next);
+                        setSuspendedHistoryOpen(false);
+                      }}
+                    >
+                      {sheet === "operative" ? <Cloud className="mr-1.5 h-4 w-4" /> : <CalendarIcon className="mr-1.5 h-4 w-4" />}
+                      {sheet === "operative" ? "Note Sospese" : "Note Operative"}
+                    </Button>
+                  ) : null}
+                  {sheet === "operative" && !docked && !classicEmpty ? (
                     <Button
                       type="button"
                       size="sm"
@@ -2032,8 +3578,8 @@ function PassaggioConsegneDialog({
                     >
                       Prepara per domani
                     </Button>
-                  )}
-                  {mode === "edit" ? (
+                  ) : null}
+                  {sheet === "operative" && mode === "edit" ? (
                     docked ? (
                       <Button
                         type="button"
@@ -2058,13 +3604,28 @@ function PassaggioConsegneDialog({
                       </Button>
                     )
                   ) : null}
+                  {sheet === "suspended" ? (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      className="h-8 border-2 border-gray-400 bg-background text-gray-600 hover:border-gray-400 hover:bg-gray-100 hover:text-gray-700 dark:border-gray-500 dark:text-gray-300 dark:hover:bg-gray-800"
+                      onClick={() => {
+                        requestLeave({ kind: "read" });
+                        setSuspendedHistoryOpen((value) => !value);
+                      }}
+                    >
+                      <Clock className="mr-1.5 h-4 w-4" />
+                      {suspendedHistoryOpen ? "Note aperte" : "Storico"}
+                    </Button>
+                  ) : null}
                 </div>
-              ) : null}
             </div>
           </DialogHeader>
 
           <ListHostContext.Provider value={dialogNode}>
             <ActiveStructuresContext.Provider value={structures}>
+            <CustomerNamesContext.Provider value={customers}>
               <div className={cn("min-h-0 flex-1 space-y-3 overflow-y-auto bg-muted/20 px-5 pb-4", mode === "read" ? "pt-0" : "pt-4")}>
                 {loading ? (
                   <div className="flex items-center justify-center gap-2 py-16 text-sm text-muted-foreground">
@@ -2078,10 +3639,20 @@ function PassaggioConsegneDialog({
                       Riprova
                     </Button>
                   </div>
-                ) : doc && dayIsEmpty && mode === "read" ? (
+                ) : doc && sheet === "suspended" && suspendedHistoryOpen ? (
+                  <SuspendedReadSection
+                    notes={doc.suspendedHistory ?? []}
+                    onDone={markSuspendedDone}
+                    history
+                  />
+                ) : doc && pageEmpty && mode === "read" ? (
                   <div className="mt-4 rounded-2xl border border-dashed border-border/80 bg-card px-6 py-14 text-center">
-                    <p className="text-sm font-medium text-foreground">Le note operative sono vuote</p>
-                    <p className="mt-1 text-sm text-muted-foreground">Non c’è ancora nulla per questa data.</p>
+                    <p className="text-sm font-medium text-foreground">
+                      {sheet === "operative" ? "Le note operative sono vuote" : "Nessuna nota sospesa"}
+                    </p>
+                    <p className="mt-1 text-sm text-muted-foreground">
+                      {sheet === "operative" ? "Non c’è ancora nulla per questa data." : "Non ci sono note sospese aperte."}
+                    </p>
                     <Button
                       type="button"
                       className="mt-4"
@@ -2090,8 +3661,22 @@ function PassaggioConsegneDialog({
                       Compila
                     </Button>
                   </div>
+                ) : doc && sheet === "suspended" ? (
+                  <SuspendedReadSection
+                    notes={doc.suspendedNotes ?? []}
+                    onDone={markSuspendedDone}
+                    editing={mode === "edit"}
+                    onAdd={addSuspendedNote}
+                    onChange={patchSuspendedNote}
+                    onRemove={removeSuspendedNote}
+                    onReorder={reorderSuspendedNotes}
+                  />
                 ) : doc && mode === "read" ? (
-                  <ReadSheet doc={doc} />
+                  <ReadSheet
+                    doc={doc}
+                    daySuspendedNotes={daySuspendedNotes}
+                    onSuspendedDone={markSuspendedDone}
+                  />
                 ) : doc ? (
                   <>
                     {globals.map((category) => {
@@ -2204,6 +3789,7 @@ function PassaggioConsegneDialog({
                   </>
                 ) : null}
               </div>
+            </CustomerNamesContext.Provider>
             </ActiveStructuresContext.Provider>
           </ListHostContext.Provider>
     </>
@@ -2219,7 +3805,7 @@ function PassaggioConsegneDialog({
               data-viewer-allow=""
               className="flex h-full min-h-0 flex-col overflow-hidden rounded-lg border-2 border-custom-blue bg-background"
             >
-              {sheet}
+              {sheetBody}
             </div>,
             dockHost,
           )
@@ -2231,7 +3817,7 @@ function PassaggioConsegneDialog({
             data-viewer-allow=""
             className="!flex max-h-[92vh] w-[min(980px,calc(100vw-1.5rem))] !max-w-[min(980px,calc(100vw-1.5rem))] flex-col !gap-0 overflow-hidden !p-0"
           >
-            {sheet}
+            {sheetBody}
           </DialogContent>
         </Dialog>
       )}

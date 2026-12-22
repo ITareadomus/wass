@@ -2899,9 +2899,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   app.get("/api/active-adam-structures", async (_req, res) => {
     try {
-      const { listActiveStructureStreets } = await import("./services/adam-structure-apt-code");
-      const structures = await listActiveStructureStreets();
-      res.json({ structures });
+      const { listActiveStructureStreets, listAdamCustomerNames } = await import("./services/adam-structure-apt-code");
+      const [structures, customers] = await Promise.all([listActiveStructureStreets(), listAdamCustomerNames()]);
+      res.json({ structures, customers });
     } catch (error: any) {
       console.error("Errore GET /api/active-adam-structures:", error);
       res.status(500).json({

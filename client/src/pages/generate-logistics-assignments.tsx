@@ -1490,6 +1490,23 @@ export default function GenerateLogisticsAssignments() {
 
     return [...earlyOutTasks, ...highPriorityTasks, ...lowPriorityTasks, ...assigned];
   }, [earlyOutTasks, highPriorityTasks, lowPriorityTasks, displayedDriversAssignments]);
+  const dayApartmentCodes = useMemo(() => {
+    const codes: string[] = [];
+    const seen = new Set<string>();
+    const add = (task: { logistic_code?: string | null; logisticCode?: string | null; name?: string | null }) => {
+      const code = String(task.logistic_code ?? task.logisticCode ?? task.name ?? "").trim();
+      if (!code || code === "N/A" || seen.has(code)) return;
+      seen.add(code);
+      codes.push(code);
+    };
+    for (const task of logisticsTaskLists.early_out) add(task);
+    for (const task of logisticsTaskLists.high_priority) add(task);
+    for (const task of logisticsTaskLists.low_priority) add(task);
+    for (const row of displayedDriversAssignments) {
+      for (const task of row?.tasks || []) add(task);
+    }
+    return codes;
+  }, [displayedDriversAssignments, logisticsTaskLists.early_out, logisticsTaskLists.high_priority, logisticsTaskLists.low_priority]);
   const assignmentStatistics = useMemo(
     () => computeAssignmentTaskStatisticsFromTasks(mapTasks, "logistics"),
     [mapTasks]
@@ -2055,7 +2072,7 @@ export default function GenerateLogisticsAssignments() {
                     />
                   </PopoverContent>
                 </Popover>
-                <PassaggioConsegneButton workDate={selectedDate} />
+                <PassaggioConsegneButton workDate={selectedDate} dayApartmentCodes={dayApartmentCodes} />
               </div>
             </div>
             <div className="flex flex-wrap items-center gap-3">
