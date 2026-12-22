@@ -777,6 +777,8 @@ export default function GenerateAssignments() {
   const isRefreshingContainersRef = useRef(false);
   const tasksLoadSeqRef = useRef(0);
   const [showAdamRefreshDialog, setShowAdamRefreshDialog] = useState(false);
+  const [isRegeneratingAlgTest, setIsRegeneratingAlgTest] = useState(false);
+  const [showAlgTestRegenerateDialog, setShowAlgTestRegenerateDialog] = useState(false);
   const [showUnlockConfirmDialog, setShowUnlockConfirmDialog] = useState(false);
   const [pendingLockedTasks, setPendingLockedTasks] = useState<LockedConflictTask[]>([]);
   const [adamRefreshMode, setAdamRefreshMode] = useState<AdamRefreshMode>("apt");
@@ -3032,9 +3034,22 @@ export default function GenerateAssignments() {
         {isAlgTest && !(isExtracting || isLoadingTasks || isLoading) ? (
           <div className="mb-3 flex flex-wrap items-center justify-between gap-3 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-950 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-100">
             <p>
-              Questa è una prova. I task arrivano da ADAM senza le assegnazioni già fatte, i cleaner sono quelli selezionati per la data, e il pulsante Assegna scrive solo qui. La giornata vera resta com&apos;è. Poi confronta le due dalla pagina di comparison.
+              Questa è una prova. I task arrivano dalla giornata originale, i preassegnati non gestiti restano sul cleaner, e Assegna scrive solo qui. La giornata vera resta com&apos;è. Rigenera ricarica la giornata originale quante volte serve.
             </p>
-            <AlgTestAlgorithmSettingsButton />
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="border-amber-400 bg-background"
+                disabled={isRegeneratingAlgTest || isAssigning}
+                onClick={() => setShowAlgTestRegenerateDialog(true)}
+              >
+                <RefreshCw className={`mr-2 h-4 w-4 ${isRegeneratingAlgTest ? "animate-spin" : ""}`} />
+                Rigenera
+              </Button>
+              <AlgTestAlgorithmSettingsButton />
+            </div>
           </div>
         ) : null}
 
@@ -3565,6 +3580,60 @@ export default function GenerateAssignments() {
               }}
             >
               Ignora triade e assegna comunque
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      <AlertDialog open={showAlgTestRegenerateDialog} onOpenChange={setShowAlgTestRegenerateDialog}>
+        <AlertDialogContent className="sm:max-w-md">
+          <AlertDialogHeader>
+            <AlertDialogTitle>Rigenera la giornata originale</AlertDialogTitle>
+            <AlertDialogDescription>
+              La prova torna allo stato originale di questa data. Le assegnazioni fatte qui vengono cancellate. I preassegnati non gestiti restano sul cleaner. Puoi rifarlo quante volte vuoi.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Annulla</AlertDialogCancel>
+            <AlertDialogAction
+              onClick={() => {
+                setShowAlgTestRegenerateDialog(false);
+                void (async () => {
+                  try {
+                    setIsRegeneratingAlgTest(true);
+                    const year = selectedDate.getFullYear();
+                    const month = String(selectedDate.getMonth() + 1).padStart(2, "0");
+                    const day = String(selectedDate.getDate()).padStart(2, "0");
+                    const dateStr = `${year}-${month}-${day}`;
+                    const response = await fetch("/api/alg-test/regenerate", {
+                      method: "POST",
+                      headers: { "Content-Type": "application/json" },
+                      body: JSON.stringify({ date: dateStr, scope: "alg-test" }),
+                    });
+                    const result = await response.json().catch(() => ({}));
+                    if (!response.ok || result?.success === false) {
+                      throw new Error(result?.message || result?.error || "Rigenerazione non riuscita");
+                    }
+                    setHkHypotheses([]);
+                    setPreviewHypothesisId(null);
+                    await reloadAllTasks();
+                    toast({
+                      title: "Giornata originale ricaricata",
+                      description: "Puoi rifare i test da capo. I preassegnati non gestiti sono rimasti sul cleaner.",
+                    });
+                  } catch (error) {
+                    toast({
+                      variant: "destructive",
+                      title: "Rigenera",
+                      description: error instanceof Error ? error.message : "Rigenerazione non riuscita",
+                    });
+                  } finally {
+                    setIsRegeneratingAlgTest(false);
+                  }
+                })();
+              }}
+            >
+              Rigenera
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

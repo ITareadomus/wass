@@ -566,7 +566,7 @@ async function rehydratePreassignedAssignmentsFromAdam(
   workDate: string,
   currentUsername: string,
   scope: "housekeeping" | "office" | "alg-test",
-  options: { cleanerIds?: number[] } = {}
+  options: { cleanerIds?: number[]; readonlyOnly?: boolean } = {}
 ): Promise<RehydrateResult> {
   const queueKey = `${scope}:${workDate}`;
   const previous = rehydrateQueues.get(queueKey);
@@ -747,12 +747,15 @@ async function runRehydratePreassignedAssignmentsFromAdam(
   workDate: string,
   currentUsername: string,
   scope: "housekeeping" | "office" | "alg-test",
-  options: { cleanerIds?: number[] } = {}
+  options: { cleanerIds?: number[]; readonlyOnly?: boolean } = {}
 ): Promise<RehydrateResult> {
   if (scope === "alg-test") {
     return { rehydrated: 0, autoConvokedCleaners: 0 };
   }
-  const preassignedSeeds = await fetchPreassignedTaskSeedsFromAdam(workDate);
+  const fetchedSeeds = await fetchPreassignedTaskSeedsFromAdam(workDate);
+  const preassignedSeeds = options.readonlyOnly
+    ? fetchedSeeds.filter((seed: any) => seed?.preAssignedMode === "readonly")
+    : fetchedSeeds;
   if (preassignedSeeds.length === 0) {
     return { rehydrated: 0, autoConvokedCleaners: 0 };
   }
@@ -1590,18 +1593,17 @@ export async function registerRoutes(app: Express): Promise<Server> {
         console.log(`✅ Eccezioni triade cancellate per ${workDate}`);
       }
 
-      // La prova rilegge i task già nel database. I preassegnati restano sul cleaner.
+      // La prova rilegge i task già nel database. Restano solo i preassegnati non gestiti.
       if (resolvedScope === "alg-test") {
-        const { refillAlgTestContainersFromDb, pinAlgTestProtectedTasks } = await import("./services/alg-test-containers");
-        const refilled = await refillAlgTestContainersFromDb(workDate);
-        const pinned = await pinAlgTestProtectedTasks(workDate);
-        console.log(`✅ Reset prova: ${refilled.taskCount} task nei contenitori, ${pinned} preassegnati o bloccati lasciati sul cleaner per ${workDate}`);
+        const { regenerateAlgTestDay } = await import("./services/alg-test-containers");
+        const regenerated = await regenerateAlgTestDay(workDate);
+        console.log(`✅ Reset prova: ${regenerated.taskCount} task nei contenitori, ${regenerated.pinned} non gestiti lasciati sul cleaner per ${workDate}`);
         return res.json({
           success: true,
-          message: "Timeline di prova svuotata. I task non preassegnati tornano nei contenitori. I preassegnati restano sul cleaner.",
+          message: "Timeline di prova svuotata. I task gestiti tornano nei contenitori. I preassegnati non gestiti restano sul cleaner.",
           containersRefreshed: true,
-          taskCount: refilled.taskCount,
-          preassignedRehydrated: pinned,
+          taskCount: regenerated.taskCount,
+          preassignedRehydrated: regenerated.pinned,
         });
       }
 
@@ -1615,11 +1617,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
         console.log(`✅ Containers rigenerati da ADAM`);
       }
 
-      // I preassegnati non tornano nei contenitori: dopo il reset restano sul cleaner.
+      // Solo i preassegnati non gestiti restano sul cleaner dopo il reset.
       const rehydrateResult = await rehydratePreassignedAssignmentsFromAdam(
         workDate,
         currentUsername,
-        resolvedScope
+        resolvedScope,
+        { readonlyOnly: true },
       );
       const rehydratedPreassigned = rehydrateResult.rehydrated;
 
@@ -1628,7 +1631,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       res.json({ 
         success: true, 
-        message: "Timeline resettata. I task non preassegnati tornano nei contenitori. I preassegnati restano sul cleaner.",
+        message: "Timeline resettata. I task gestiti tornano nei contenitori. I preassegnati non gestiti restano sul cleaner.",
         containersRefreshed: refreshResult.success,
         preassignedRehydrated: rehydratedPreassigned,
       });
@@ -11324,6 +11327,31 @@ app.post("/api/transfer-to-adam", async (req, res) => {
   });
 
 
+  app.post("/api/alg-test/regenerate", async (req, res) => {
+    try {
+      if (resolveScopeFromReq(req) !== "alg-test") {
+        return res.status(400).json({
+          success: false,
+          error: "La rigenerazione vale solo per la prova algoritmo.",
+        });
+      }
+      const { date } = req.body || {};
+      const workDate = date || format(new Date(), "yyyy-MM-dd");
+      const { regenerateAlgTestDay } = await import("./services/alg-test-containers");
+      const regenerated = await regenerateAlgTestDay(workDate);
+      console.log(`✅ Prova algoritmo rigenerata per ${workDate}: ${regenerated.taskCount} task, ${regenerated.pinned} non gestiti sul cleaner`);
+      res.json({
+        success: true,
+        message: "Giornata originale ricaricata. I preassegnati non gestiti restano sul cleaner.",
+        taskCount: regenerated.taskCount,
+        preassignedRehydrated: regenerated.pinned,
+      });
+    } catch (error: any) {
+      console.error("Errore nella rigenerazione della prova algoritmo:", error);
+      res.status(500).json({ success: false, error: error.message });
+    }
+  });
+
   // Endpoint per estrarre i dati
   app.post("/api/extract-data", async (req, res) => {
     try {
@@ -11514,7 +11542,7 @@ app.post("/api/transfer-to-adam", async (req, res) => {
         const { pinAlgTestProtectedTasks } = await import("./services/alg-test-containers");
         const pinned = await pinAlgTestProtectedTasks(date);
         if (pinned > 0) {
-          console.log(`✅ Prova algoritmo: ${pinned} task bloccate o preassegnate ADAM lasciate sul cleaner per ${date}`);
+          console.log(`✅ Prova algoritmo: ${pinned} preassegnati non gestiti lasciati sul cleaner per ${date}`);
         }
         return res.json({
           success: true,

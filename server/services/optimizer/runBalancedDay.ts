@@ -51,7 +51,7 @@ function isStickyAssignment(
 ): boolean {
   if (lockedTaskIds.has(taskId)) return true;
   const list = Array.isArray(reasons) ? reasons : [];
-  return list.includes("preassigned_enable_wass_readonly") || list.includes("preassigned_enable_wass");
+  return list.includes("preassigned_enable_wass_readonly");
 }
 
 function mapPriority(value: unknown): BalancedPriority | null {

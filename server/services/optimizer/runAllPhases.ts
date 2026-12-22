@@ -208,8 +208,7 @@ async function recalculateAffectedCleaners(
         checkin_date: r.checkin_date ?? null,
         priority: r.priority ?? null,
         reasons: (Array.isArray(r.reasons) ? r.reasons.map((reason: unknown) => String(reason)) : []).filter((reason: string) =>
-          reason === "preassigned_enable_wass_readonly"
-          || reason === "preassigned_enable_wass",
+          reason === "preassigned_enable_wass_readonly",
         ),
         locked: r.locked === true,
       })),
@@ -219,8 +218,7 @@ async function recalculateAffectedCleaners(
         .filter((row: any) => {
           const reasons = Array.isArray(row.reasons) ? row.reasons.map((reason: unknown) => String(reason)) : [];
           return row.locked === true
-            || reasons.includes("preassigned_enable_wass_readonly")
-            || reasons.includes("preassigned_enable_wass");
+            || reasons.includes("preassigned_enable_wass_readonly");
         })
         .map((row: any) => Number(row.task_id))
         .filter((id: number) => Number.isFinite(id)),
@@ -1081,7 +1079,6 @@ export async function applyOptimizerToProduction(
           AND ${assignmentScopeSql(resolvedScope, "a.scope")}
           AND a.cleaner_id IS DISTINCT FROM oa.cleaner_id
           AND NOT ('preassigned_enable_wass_readonly' = ANY (COALESCE(a.reasons, ARRAY[]::text[])))
-          AND NOT ('preassigned_enable_wass' = ANY (COALESCE(a.reasons, ARRAY[]::text[])))
           AND a.task_id NOT IN (
             SELECT task_id FROM daily_task_locks
             WHERE work_date = $2 AND locked = true
@@ -1104,7 +1101,6 @@ export async function applyOptimizerToProduction(
           AND a.task_id = oa.task_id
           AND a.cleaner_id IS DISTINCT FROM oa.cleaner_id
           AND NOT ('preassigned_enable_wass_readonly' = ANY (COALESCE(a.reasons, ARRAY[]::text[])))
-          AND NOT ('preassigned_enable_wass' = ANY (COALESCE(a.reasons, ARRAY[]::text[])))
           AND a.task_id NOT IN (
             SELECT task_id FROM daily_task_locks
             WHERE work_date = $2 AND locked = true

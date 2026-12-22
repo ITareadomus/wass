@@ -1,10 +1,11 @@
 import { query } from "../../shared/pg-db";
 
-const ASSIGNMENT_REASONS = ["preassigned_enable_wass", "preassigned_enable_wass_readonly"];
+const PREASSIGNED_REASONS = ["preassigned_enable_wass", "preassigned_enable_wass_readonly"];
+const UNMANAGED_REASONS = ["preassigned_enable_wass_readonly"];
 
 /**
- * I task bloccati e quelli già preassegnati da ADAM restano sul cleaner della
- * giornata housekeeping. Non rientrano nei contenitori della prova.
+ * I preassegnati non gestiti da WASS restano sul cleaner della giornata
+ * housekeeping. Non rientrano nei contenitori della prova.
  */
 export async function pinAlgTestProtectedTasks(workDate: string): Promise<number> {
   const columns = await query(
@@ -33,16 +34,7 @@ export async function pinAlgTestProtectedTasks(workDate: string): Promise<number
       FROM daily_assignments_current a
       WHERE a.work_date = $1::date
         AND (a.scope = 'housekeeping' OR a.scope IS NULL)
-        AND (
-          COALESCE(a.reasons, ARRAY[]::text[]) && $2::text[]
-          OR EXISTS (
-            SELECT 1
-            FROM daily_task_locks l
-            WHERE l.work_date = a.work_date
-              AND l.task_id = a.task_id::int
-              AND l.locked = true
-          )
-        )
+        AND COALESCE(a.reasons, ARRAY[]::text[]) && $2::text[]
         AND NOT EXISTS (
           SELECT 1
           FROM alg_test_assignments t
@@ -50,7 +42,7 @@ export async function pinAlgTestProtectedTasks(workDate: string): Promise<number
             AND t.task_id = a.task_id
         )
     `,
-    [workDate, ASSIGNMENT_REASONS],
+    [workDate, UNMANAGED_REASONS],
   );
 
   await query(
@@ -62,19 +54,10 @@ export async function pinAlgTestProtectedTasks(workDate: string): Promise<number
           FROM alg_test_assignments a
           WHERE a.work_date = c.work_date
             AND a.task_id = c.task_id
-            AND (
-              COALESCE(a.reasons, ARRAY[]::text[]) && $2::text[]
-              OR EXISTS (
-                SELECT 1
-                FROM daily_task_locks l
-                WHERE l.work_date = a.work_date
-                  AND l.task_id = a.task_id::int
-                  AND l.locked = true
-              )
-            )
+            AND COALESCE(a.reasons, ARRAY[]::text[]) && $2::text[]
         )
     `,
-    [workDate, ASSIGNMENT_REASONS],
+    [workDate, UNMANAGED_REASONS],
   );
 
   return inserted.rowCount ?? 0;
@@ -200,7 +183,7 @@ export async function refillAlgTestContainersFromDb(
     LEFT JOIN daily_task_locks locks
       ON locks.work_date = src.work_date AND locks.task_id = src.task_id
     `,
-    [workDate, ASSIGNMENT_REASONS],
+    [workDate, PREASSIGNED_REASONS],
   );
 
   if (options?.copyCleaners) {
@@ -229,4 +212,15 @@ export async function refillAlgTestContainersFromDb(
   }
 
   return { taskCount: inserted.rowCount ?? 0 };
+}
+
+/** Ricarica la giornata originale della prova: contenitori pieni, restano solo i non gestiti. */
+export async function regenerateAlgTestDay(workDate: string): Promise<{ taskCount: number; pinned: number }> {
+  await query(
+    `DELETE FROM alg_test_selected_cleaners WHERE work_date = $1::date`,
+    [workDate],
+  );
+  const refilled = await refillAlgTestContainersFromDb(workDate, { copyCleaners: true });
+  const pinned = await pinAlgTestProtectedTasks(workDate);
+  return { taskCount: refilled.taskCount, pinned };
 }

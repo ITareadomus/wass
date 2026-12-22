@@ -2288,7 +2288,7 @@ const buildBracePath = (x1: number, x2: number, yTop = 4, yBottom = 20) => {
 
       toast({
         title: "Reset completato",
-        description: "I task non preassegnati sono tornati nei contenitori. I preassegnati restano sul cleaner.",
+        description: "I task gestiti sono tornati nei contenitori. I preassegnati non gestiti restano sul cleaner.",
         variant: "success",
       });
     } catch (error: any) {
@@ -4881,7 +4881,7 @@ const buildBracePath = (x1: number, x2: number, yTop = 4, yBottom = 20) => {
             </AlertDialogTitle>
             <AlertDialogDescription>
               <p className="text-base text-foreground font-semibold mb-3">
-                I task assegnati tornano nei contenitori. I preassegnati restano sul cleaner, anche nella prova algoritmo.
+                I task gestiti tornano nei contenitori. I preassegnati non gestiti restano sul cleaner, anche nella prova algoritmo.
               </p>
               <p className="text-sm text-muted-foreground">
                 Sei sicuro di voler procedere? Questa azione è irreversibile.
