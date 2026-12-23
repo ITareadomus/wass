@@ -6,7 +6,7 @@ import { getStoredUser } from "@/lib/auth-role";
 import { addDays, format, startOfDay } from "date-fns";
 import { it } from "date-fns/locale";
 import { Bold, CalendarIcon, Check, ChevronDown, ChevronLeft, ChevronRight, ClipboardList, Clock, Cloud, Eraser, FileText, GripVertical, Italic, Loader2, Package, Pencil, Pin, PinOff, Plus, Star, Trash2, Underline, X } from "lucide-react";
-import { NOTE_RICH_COLORS, noteRichTextHtml, noteRichTextIsEmpty, sanitizeNoteHtml, stripNoteRichText, type NoteRichColorId } from "@shared/note-rich-text";
+import { NOTE_RICH_COLORS, noteRichTextFromPaste, noteRichTextHtml, noteRichTextIsEmpty, sanitizeNoteHtml, stripNoteRichText, type NoteRichColorId } from "@shared/note-rich-text";
 import { HANDOVER_NOTICE_COLORS, parseHandoverNoticeColor, type HandoverNoticeColor } from "@shared/handover-notice-color";
 import { useToast } from "@/hooks/use-toast";
 import { usePassaggioConsegneEnabled } from "@/lib/passaggio-consegne-enabled";
@@ -693,7 +693,7 @@ function noticeHasContent(notice: HandoverNotice): boolean {
 }
 
 function NoteRichTextView({ value, className }: { value: string; className?: string }) {
-  return <div className={className} dangerouslySetInnerHTML={{ __html: noteRichTextHtml(value) }} />;
+  return <div className={cn("whitespace-pre-wrap", className)} dangerouslySetInnerHTML={{ __html: noteRichTextHtml(value) }} />;
 }
 
 function selectionInside(editor: HTMLElement): boolean {
@@ -861,10 +861,20 @@ function NoteRichTextField({
           aria-multiline="true"
           aria-label={placeholder}
           className={cn(
-            "w-full overflow-y-auto rounded-md border border-input bg-background px-3 py-2 text-sm shadow-none outline-none focus-visible:ring-2 focus-visible:ring-ring",
+            "w-full overflow-y-auto whitespace-pre-wrap rounded-md border border-input bg-background px-3 py-2 text-sm shadow-none outline-none focus-visible:ring-2 focus-visible:ring-ring",
             className,
           )}
           onInput={emitChange}
+          onPaste={(event) => {
+            event.preventDefault();
+            const inserted = noteRichTextFromPaste(
+              event.clipboardData.getData("text/html"),
+              event.clipboardData.getData("text/plain"),
+            );
+            if (!inserted) return;
+            document.execCommand("insertHTML", false, inserted);
+            emitChange();
+          }}
           onKeyUp={syncToolbar}
           onMouseUp={syncToolbar}
           onBlur={emitChange}
@@ -1134,20 +1144,64 @@ const CUSTOMER_TONES = [
   "border-indigo-600 bg-indigo-100 text-indigo-900 dark:border-indigo-400 dark:bg-indigo-950 dark:text-indigo-100",
   "border-pink-600 bg-pink-100 text-pink-900 dark:border-pink-400 dark:bg-pink-950 dark:text-pink-100",
   "border-emerald-700 bg-emerald-100 text-emerald-950 dark:border-emerald-400 dark:bg-emerald-950 dark:text-emerald-100",
+  "border-blue-600 bg-blue-100 text-blue-900 dark:border-blue-400 dark:bg-blue-950 dark:text-blue-100",
+  "border-purple-600 bg-purple-100 text-purple-900 dark:border-purple-400 dark:bg-purple-950 dark:text-purple-100",
+  "border-yellow-600 bg-yellow-100 text-yellow-950 dark:border-yellow-400 dark:bg-yellow-950 dark:text-yellow-100",
+  "border-red-600 bg-red-100 text-red-900 dark:border-red-400 dark:bg-red-950 dark:text-red-100",
+  "border-green-700 bg-green-100 text-green-950 dark:border-green-400 dark:bg-green-950 dark:text-green-100",
+  "border-stone-600 bg-stone-100 text-stone-900 dark:border-stone-400 dark:bg-stone-900 dark:text-stone-100",
+  "border-blue-800 bg-blue-50 text-blue-950 dark:border-blue-300 dark:bg-blue-900 dark:text-blue-50",
+  "border-purple-800 bg-purple-50 text-purple-950 dark:border-purple-300 dark:bg-purple-900 dark:text-purple-50",
+  "border-rose-800 bg-rose-50 text-rose-950 dark:border-rose-300 dark:bg-rose-900 dark:text-rose-50",
+  "border-teal-800 bg-teal-50 text-teal-950 dark:border-teal-300 dark:bg-teal-900 dark:text-teal-50",
+  "border-orange-800 bg-orange-50 text-orange-950 dark:border-orange-300 dark:bg-orange-900 dark:text-orange-50",
+  "border-indigo-800 bg-indigo-50 text-indigo-950 dark:border-indigo-300 dark:bg-indigo-900 dark:text-indigo-50",
 ];
 
-function customerTone(name: string): string {
-  const key = name.trim().toLocaleLowerCase("it");
-  let hash = 0;
-  for (let index = 0; index < key.length; index += 1) hash = (hash * 31 + key.charCodeAt(index)) >>> 0;
-  return CUSTOMER_TONES[hash % CUSTOMER_TONES.length];
+function customerKey(name: string): string {
+  return name.trim().toLocaleLowerCase("it");
+}
+
+function customerHash(name: string): number {
+  const key = customerKey(name);
+  let hash = 2166136261;
+  for (let index = 0; index < key.length; index += 1) {
+    hash ^= key.charCodeAt(index);
+    hash = Math.imul(hash, 16777619);
+  }
+  return hash >>> 0;
+}
+
+function customerTone(name: string, assigned?: Map<string, string>): string {
+  const key = customerKey(name);
+  return assigned?.get(key) ?? CUSTOMER_TONES[customerHash(key) % CUSTOMER_TONES.length];
+}
+
+function assignCustomerTones(names: string[]): Map<string, string> {
+  const unique = [...new Set(names.map(customerKey).filter(Boolean))].sort((left, right) => left.localeCompare(right, "it"));
+  const used = new Set<number>();
+  const assigned = new Map<string, string>();
+  for (const name of unique) {
+    let index = customerHash(name) % CUSTOMER_TONES.length;
+    if (used.size < CUSTOMER_TONES.length) {
+      let tries = 0;
+      while (used.has(index) && tries < CUSTOMER_TONES.length) {
+        index = (index + 1) % CUSTOMER_TONES.length;
+        tries += 1;
+      }
+      used.add(index);
+    }
+    assigned.set(name, CUSTOMER_TONES[index]);
+  }
+  return assigned;
 }
 
 function CustomerChip({ name }: { name: string }) {
+  const assigned = useContext(CustomerTonesContext);
   const label = name.trim();
   if (!label) return <span className="text-muted-foreground">—</span>;
   return (
-    <span className={cn("inline-flex max-w-full whitespace-normal break-words rounded-md border px-1.5 py-0.5 text-xs font-semibold leading-4", customerTone(label))}>
+    <span className={cn("inline-flex max-w-full whitespace-normal break-words rounded-md border px-1.5 py-0.5 text-xs font-semibold leading-4", customerTone(label, assigned))}>
       {label}
     </span>
   );
@@ -1225,6 +1279,7 @@ type ActiveStructure = {
 };
 
 const CustomerNamesContext = createContext<string[]>([]);
+const CustomerTonesContext = createContext<Map<string, string>>(new Map());
 
 const ActiveStructuresContext = createContext<ActiveStructure[]>([]);
 const ListHostContext = createContext<HTMLElement | null>(null);
@@ -1405,6 +1460,7 @@ function CustomerNameField({
   onChange: (name: string) => void;
 }) {
   const customers = useContext(CustomerNamesContext);
+  const assigned = useContext(CustomerTonesContext);
   const host = useContext(ListHostContext);
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLUListElement>(null);
@@ -1503,7 +1559,7 @@ function CustomerNameField({
       <Input
         ref={inputRef}
         value={draft}
-        className={cn(fieldClass, draft.trim() && cn("font-semibold", customerTone(draft)))}
+        className={cn(fieldClass, draft.trim() && cn("font-semibold", customerTone(draft, assigned)))}
         autoComplete="off"
         onChange={(event) => {
           const name = event.target.value;
@@ -3055,6 +3111,14 @@ function decorate(raw: HandoverDoc): HandoverDoc {
   };
 }
 
+function keepTypedField(local: string, server: string): string {
+  return local.trim() === server.trim() ? local : server;
+}
+
+function keepTypedNotes(local: string, server: string): string {
+  return stripNoteRichText(local) === stripNoteRichText(server) ? local : server;
+}
+
 function assignSuspendedIds(local: HandoverSuspendedNote[], server: HandoverSuspendedNote[] | undefined): HandoverSuspendedNote[] {
   if (!Array.isArray(server)) return local;
   const unused = [...local];
@@ -3064,7 +3128,15 @@ function assignSuspendedIds(local: HandoverSuspendedNote[], server: HandoverSusp
     const freshIndex = index >= 0 ? index : unused.findIndex((item) => item.id == null && suspendedHasContent(item));
     if (freshIndex < 0) return decorated;
     const match = unused.splice(freshIndex, 1)[0];
-    return { ...decorated, key: match.key };
+    return {
+      ...decorated,
+      key: match.key,
+      title: keepTypedField(match.title, decorated.title),
+      notes: keepTypedNotes(match.notes, decorated.notes),
+      customerName: keepTypedField(match.customerName, decorated.customerName),
+      adamCode: keepTypedField(match.adamCode, decorated.adamCode),
+      addressClient: keepTypedField(match.addressClient, decorated.addressClient),
+    };
   });
   return [...synced, ...unused.filter((note) => note.id == null)];
 }
@@ -3152,7 +3224,12 @@ function assignNoticeIds(local: HandoverNotice[], server: HandoverNotice[] | und
     const freshIndex = index >= 0 ? index : unused.findIndex((item) => item.id == null && noticeHasContent(item));
     if (freshIndex < 0) return decorated;
     const match = unused.splice(freshIndex, 1)[0];
-    return { ...decorated, key: match.key };
+    return {
+      ...decorated,
+      key: match.key,
+      title: keepTypedField(match.title, decorated.title),
+      body: keepTypedNotes(match.body, decorated.body),
+    };
   });
   return [...synced, ...unused.filter((notice) => notice.id == null)];
 }
@@ -4013,6 +4090,10 @@ function PassaggioConsegneDialog({
     return matchingDaySuspendedNotes(doc.suspendedNotes ?? [], dayApartmentCodes);
   }, [date, dayApartmentCodes, doc, workDate]);
   const noticesEmpty = !(doc?.notices ?? []).some(noticeHasContent);
+  const customerTones = useMemo(() => assignCustomerTones([
+    ...(doc?.suspendedNotes ?? []).map((note) => note.customerName),
+    ...(doc?.suspendedHistory ?? []).map((note) => note.customerName),
+  ]), [doc?.suspendedHistory, doc?.suspendedNotes]);
   const pageEmpty = sheet === "operative" ? classicEmpty && daySuspendedNotes.length === 0 && noticesEmpty : suspendedEmpty;
   const sheetTitle = sheet === "operative" ? "Note Operative" : "Note Sospese";
   const statusLabel = status === "saving" ? "Salvataggio…" : status === "saved" ? "Salvato" : status === "error" ? "Non salvato" : "";
@@ -4235,6 +4316,7 @@ function PassaggioConsegneDialog({
           <ListHostContext.Provider value={dialogNode}>
             <ActiveStructuresContext.Provider value={structures}>
             <CustomerNamesContext.Provider value={customers}>
+            <CustomerTonesContext.Provider value={customerTones}>
               <div className={cn("min-h-0 flex-1 space-y-3 overflow-y-auto bg-muted/20 px-5 pb-4", mode === "read" ? "pt-0" : "pt-4")}>
                 {loading ? (
                   <div className="flex items-center justify-center gap-2 py-16 text-sm text-muted-foreground">
@@ -4434,6 +4516,7 @@ function PassaggioConsegneDialog({
                   </>
                 ) : null}
               </div>
+            </CustomerTonesContext.Provider>
             </CustomerNamesContext.Provider>
             </ActiveStructuresContext.Provider>
           </ListHostContext.Provider>

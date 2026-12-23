@@ -46,6 +46,43 @@ export function looksLikeNoteHtml(value: string): boolean {
   return /<\/?(?:b|strong|i|em|u|mark|span|font|br|p|div)\b/i.test(value);
 }
 
+function decodeNoteEntities(value: string): string {
+  let current = value.replace(/\u00a0/g, " ");
+  for (let i = 0; i < 4; i += 1) {
+    const next = current
+      .replace(/&nbsp;/gi, " ")
+      .replace(/&#160;/g, " ")
+      .replace(/&quot;/g, '"')
+      .replace(/&lt;/g, "<")
+      .replace(/&gt;/g, ">")
+      .replace(/&amp;/g, "&");
+    if (next === current) break;
+    current = next;
+  }
+  return current.replace(/\u00a0/g, " ");
+}
+
+function normalizeNoteSpaces(value: string): string {
+  return value.replace(/\u00a0/g, " ").replace(/&nbsp;/gi, " ").replace(/&#160;/g, " ");
+}
+
+export function plainTextToNoteHtml(value: string): string {
+  return escapeHtml(value.replace(/\r\n/g, "\n").replace(/\r/g, "\n")).replace(/\n/g, "<br>");
+}
+
+export function noteRichTextFromPaste(html: string, plain: string): string {
+  const plainHtml = plainTextToNoteHtml(plain);
+  if (!html.trim()) return plainHtml;
+  let flat = sanitizeNoteHtml(normalizeNoteSpaces(html));
+  flat = flat
+    .replace(/<div>(?:\s|<br\s*\/?>)*<\/div>/gi, "<br>")
+    .replace(/<\/div>\s*<div>/gi, "<br>")
+    .replace(/<\/?div>/gi, "")
+    .replace(/^(?:<br\s*\/?>)+/i, "")
+    .replace(/(?:<br\s*\/?>)+$/i, "");
+  return flat || plainHtml;
+}
+
 export function sanitizeNoteHtml(html: string): string {
   const withoutDanger = html
     .replace(/<script[\s\S]*?<\/script>/gi, "")
@@ -101,7 +138,7 @@ export function sanitizeNoteHtml(html: string): string {
       return color ? `<span style="color:${color}">` : "<span>";
     }
     return "";
-  });
+  }).replace(/\u00a0/g, " ").replace(/&nbsp;/gi, " ").replace(/&#160;/g, " ");
 }
 
 function markersToHtml(value: string): string {
@@ -118,23 +155,20 @@ function markersToHtml(value: string): string {
 
 export function noteRichTextHtml(value: string): string {
   if (!value) return "";
-  if (looksLikeNoteHtml(value)) return sanitizeNoteHtml(value);
-  return markersToHtml(value);
+  const spaced = normalizeNoteSpaces(value);
+  if (looksLikeNoteHtml(spaced)) return sanitizeNoteHtml(spaced);
+  return markersToHtml(decodeNoteEntities(spaced));
 }
 
 export function stripNoteRichText(value: string): string {
-  const plain = looksLikeNoteHtml(value)
-    ? sanitizeNoteHtml(value).replace(/<br\s*\/?>/gi, "\n").replace(/<\/div>/gi, "\n").replace(/<[^>]+>/g, "")
-    : value
+  const spaced = normalizeNoteSpaces(value);
+  const plain = looksLikeNoteHtml(spaced)
+    ? sanitizeNoteHtml(spaced).replace(/<br\s*\/?>/gi, "\n").replace(/<\/div>/gi, "\n").replace(/<[^>]+>/g, "")
+    : decodeNoteEntities(spaced)
         .replace(/\*\*([^*]+)\*\*/g, "$1")
         .replace(/==([^=]+)==/g, "$1")
         .replace(new RegExp(`\\[\\[(${COLOR_IDS})\\]\\]([\\s\\S]*?)\\[\\[\\/\\1\\]\\]`, "g"), "$2");
-  return plain
-    .replace(/&nbsp;/g, " ")
-    .replace(/&amp;/g, "&")
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&quot;/g, '"')
+  return decodeNoteEntities(plain)
     .replace(/\n{3,}/g, "\n\n")
     .trim();
 }
