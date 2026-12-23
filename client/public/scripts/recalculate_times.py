@@ -14,40 +14,8 @@ from math import radians, cos, sin, asin, sqrt
 WORK_START_TIME = "10:00"
 WORK_END_TIME = "20:00"
 MAX_DISTANCE_KM = 50.0
-WORK_START_MIN = int(WORK_START_TIME.split(":")[0]) * 60 + int(WORK_START_TIME.split(":")[1])
-
-DEFAULT_PRIORITY_WINDOWS = {
-    # Fallback only: real values should be injected from app_settings by backend callers.
-    "EO": {"start_min": WORK_START_MIN},
-    "HP": {"start_min": WORK_START_MIN},
-    "LP": {"start_min": WORK_START_MIN},
-}
-
-PRIORITY_ALIASES = {
-    "early_out": "EO",
-    "high_priority": "HP",
-    "low_priority": "LP",
-    "EO": "EO",
-    "HP": "HP",
-    "LP": "LP",
-}
-
 MANUAL_SCHEDULE_REASON = "wass_manual_schedule"
 IMMOVABLE_REASONS = {"preassigned_enable_wass", "preassigned_enable_wass_readonly"}
-
-
-def get_priority_min_start(priority_str: Optional[str],
-                           priority_windows: Dict[str, Any]) -> Optional[int]:
-    """Returns the minimum start time (in minutes) for a given priority, or None."""
-    if not priority_str:
-        return None
-    normalized = PRIORITY_ALIASES.get(priority_str)
-    if not normalized:
-        return None
-    window = priority_windows.get(normalized)
-    if not window:
-        return None
-    return window.get("start_min")
 
 
 def haversine_km(lat1: float, lng1: float, lat2: float, lng2: float) -> float:
@@ -201,8 +169,7 @@ def recalculate_cleaner_times(cleaner_data: Dict[str, Any]) -> Dict[str, Any]:
         cleaner_data: Dati del cleaner con formato:
             {
                 "cleaner": {...},
-                "tasks": [...],
-                "priority_windows": {...}  // opzionale, override dei default
+                "tasks": [...]
             }
 
     Returns:
@@ -211,8 +178,6 @@ def recalculate_cleaner_times(cleaner_data: Dict[str, Any]) -> Dict[str, Any]:
     tasks = cleaner_data.get("tasks", [])
     if not tasks:
         return cleaner_data
-
-    priority_windows = cleaner_data.get("priority_windows", DEFAULT_PRIORITY_WINDOWS)
 
     # Usa lo start_time del cleaner se disponibile, altrimenti default a 10:00
     cleaner = cleaner_data.get("cleaner", {})
@@ -347,13 +312,7 @@ def recalculate_cleaner_times(cleaner_data: Dict[str, Any]) -> Dict[str, Any]:
                     # Se checkout_time non è valido, ignora il vincolo
                     pass
 
-        # Enforce priority time window (HP/LP non possono iniziare prima delle 11:00)
-        priority_min = get_priority_min_start(task.get("priority"), priority_windows)
-        if priority_min is not None and start_time_min < priority_min:
-            start_time_min = priority_min
-            current_time_min = start_time_min
-
-        # First-apartment drag override wins over checkout/priority, not over shift start.
+        # First-apartment drag override wins over checkout, not over shift start.
         if i == 0 and manual_start_min is not None:
             start_time_min = max(work_start_min, manual_start_min)
             current_time_min = start_time_min

@@ -106,7 +106,7 @@ export function AlgTestAlgorithmSettingsButton() {
           <DialogHeader>
             <DialogTitle>Impostazioni algoritmo</DialogTitle>
             <DialogDescription>
-              Il massimo di viaggio vale per la prova e anche per Assegna sulla giornata vera. Checkout, check-in e triade restano i vincoli principali.
+              Sposta i vincoli per cambiare quale conta prima. Il massimo di viaggio vale per la prova e anche per Assegna sulla giornata vera.
             </DialogDescription>
           </DialogHeader>
           <div className="min-h-0 flex-1 overflow-y-auto pr-1">

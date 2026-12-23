@@ -1,4 +1,4 @@
-import type { HkConstraintSettings } from "./hk-constraint-settings";
+import { rankableConstraintOrder, type HkConstraintSettings, type HkRankableConstraintId } from "./hk-constraint-settings";
 
 export interface BalancedApartmentTypes {
   standard_apt: string[];
@@ -11,11 +11,6 @@ export interface BalancedApartmentTypes {
 export interface BalancedFormatoreRules {
   allowedPriorities: string[];
   standardApt: boolean;
-}
-
-export interface BalancedPriorityWindow {
-  startMin: number;
-  endMin: number | null;
 }
 
 export type BalancedPriority = "EO" | "HP" | "LP";
@@ -59,7 +54,6 @@ export interface BalancedInput {
   settings: HkConstraintSettings;
   apartmentTypes: BalancedApartmentTypes;
   formatore: BalancedFormatoreRules | null;
-  priorityWindows: Record<BalancedPriority, BalancedPriorityWindow> | null;
   /** Solo dopo che l'utente ha visto che la triade non è rispettabile. */
   ignoreTriade?: boolean;
 }
@@ -112,6 +106,8 @@ interface Stop {
 interface CleanerEval {
   cleanerId: number;
   windowMin: number;
+  checkoutMin: number;
+  checkinMin: number;
   triadeCount: number;
   overflowMin: number;
   travel: number;
@@ -123,10 +119,18 @@ interface CleanerEval {
 interface SolutionScore {
   unassigned: number;
   windowMin: number;
+  checkoutMin: number;
+  checkinMin: number;
   triadeCount: number;
   overflowMin: number;
   travel: number;
   workload: number;
+}
+
+interface SolveContext {
+  travelMax: number;
+  ignoreTriade: boolean;
+  rank: HkRankableConstraintId[];
 }
 
 const DEFAULT_TRAVEL_MAX = 45;
@@ -184,19 +188,70 @@ function compareTasks(a: BalancedTask, b: BalancedTask): number {
   return a.taskId - b.taskId;
 }
 
-function compareScore(a: SolutionScore, b: SolutionScore): number {
+function metricValue(
+  score: {
+    checkoutMin: number;
+    checkinMin: number;
+    triadeCount: number;
+    overflowMin: number;
+    travel: number;
+    workload?: number;
+    load?: number;
+  },
+  key: HkRankableConstraintId,
+): number[] {
+  if (key === "checkout") return [score.checkoutMin];
+  if (key === "checkin") return [score.checkinMin];
+  if (key === "triadeCeiling") return [score.triadeCount];
+  if (key === "travel") return [score.overflowMin, score.travel];
+  return [score.workload ?? score.load ?? 0];
+}
+
+function compareByRank(
+  a: {
+    checkoutMin: number;
+    checkinMin: number;
+    triadeCount: number;
+    overflowMin: number;
+    travel: number;
+    workload?: number;
+    load?: number;
+  },
+  b: {
+    checkoutMin: number;
+    checkinMin: number;
+    triadeCount: number;
+    overflowMin: number;
+    travel: number;
+    workload?: number;
+    load?: number;
+  },
+  rank: HkRankableConstraintId[],
+): number {
+  const keys = rank.length > 0 ? rank : rankableConstraintOrder(null);
+  for (const key of keys) {
+    const left = metricValue(a, key);
+    const right = metricValue(b, key);
+    for (let i = 0; i < left.length; i++) {
+      if (left[i] !== right[i]) return left[i] - right[i];
+    }
+  }
+  return 0;
+}
+
+function compareScore(a: SolutionScore, b: SolutionScore, rank: HkRankableConstraintId[]): number {
   if (a.unassigned !== b.unassigned) return a.unassigned - b.unassigned;
+  const ranked = compareByRank(a, b, rank);
+  if (ranked !== 0) return ranked;
   if (a.windowMin !== b.windowMin) return a.windowMin - b.windowMin;
-  if (a.triadeCount !== b.triadeCount) return a.triadeCount - b.triadeCount;
-  if (a.overflowMin !== b.overflowMin) return a.overflowMin - b.overflowMin;
   if (a.travel !== b.travel) return a.travel - b.travel;
   return a.workload - b.workload;
 }
 
-function compareEval(a: CleanerEval, b: CleanerEval): number {
+function compareEval(a: CleanerEval, b: CleanerEval, rank: HkRankableConstraintId[]): number {
+  const ranked = compareByRank(a, b, rank);
+  if (ranked !== 0) return ranked;
   if (a.windowMin !== b.windowMin) return a.windowMin - b.windowMin;
-  if (a.triadeCount !== b.triadeCount) return a.triadeCount - b.triadeCount;
-  if (a.overflowMin !== b.overflowMin) return a.overflowMin - b.overflowMin;
   if (a.travel !== b.travel) return a.travel - b.travel;
   return a.load - b.load;
 }
@@ -268,11 +323,12 @@ function shortageMessage(shortages: TriadeShortage[]): string {
 function simulateOrder(
   cleaner: BalancedCleaner,
   order: BalancedTask[],
-  travelMax: number,
-  ignoreTriade: boolean,
+  ctx: SolveContext,
 ): CleanerEval {
   const rows: BalancedAssignmentRow[] = [];
   let windowMin = 0;
+  let checkoutMin = 0;
+  let checkinMin = 0;
   let triadeCount = 0;
   let overflowMin = 0;
   let travelSum = 0;
@@ -315,18 +371,22 @@ function simulateOrder(
 
     const codes: string[] = [];
     if (task.checkoutMin != null && placed.start < task.checkoutMin) {
-      windowMin += task.checkoutMin - placed.start;
+      const late = task.checkoutMin - placed.start;
+      checkoutMin += late;
+      windowMin += late;
       codes.push("CHECKOUT");
     }
     if (task.checkinMin != null && placed.end > task.checkinMin) {
-      windowMin += placed.end - task.checkinMin;
+      const late = placed.end - task.checkinMin;
+      checkinMin += late;
+      windowMin += late;
       codes.push("CHECKIN");
     }
-    if (placed.leg > travelMax) {
-      overflowMin += placed.leg - travelMax;
+    if (placed.leg > ctx.travelMax) {
+      overflowMin += placed.leg - ctx.travelMax;
       codes.push("TRAVEL_MAX");
     }
-    if (!cleanerCanTake(cleaner, task, false) && ignoreTriade) codes.push("TRIADE_CEILING");
+    if (!cleanerCanTake(cleaner, task, false) && ctx.ignoreTriade) codes.push("TRIADE_CEILING");
 
     travelSum += placed.leg;
     cleaning += task.cleaningMin;
@@ -347,6 +407,8 @@ function simulateOrder(
   return {
     cleanerId: cleaner.cleanerId,
     windowMin,
+    checkoutMin,
+    checkinMin,
     triadeCount,
     overflowMin,
     travel: travelSum,
@@ -392,11 +454,10 @@ function windowOrder(tasks: BalancedTask[]): BalancedTask[] {
 function twoOpt(
   cleaner: BalancedCleaner,
   order: BalancedTask[],
-  travelMax: number,
-  ignoreTriade: boolean,
+  ctx: SolveContext,
 ): { order: BalancedTask[]; eval: CleanerEval } {
   let bestOrder = order.slice();
-  let bestEval = simulateOrder(cleaner, bestOrder, travelMax, ignoreTriade);
+  let bestEval = simulateOrder(cleaner, bestOrder, ctx);
   if (bestOrder.length < 3) return { order: bestOrder, eval: bestEval };
   let improved = true;
   let guard = 0;
@@ -406,8 +467,8 @@ function twoOpt(
     for (let i = 0; i < bestOrder.length - 1; i++) {
       for (let j = i + 1; j < bestOrder.length; j++) {
         const next = bestOrder.slice(0, i).concat(bestOrder.slice(i, j + 1).reverse(), bestOrder.slice(j + 1));
-        const trial = simulateOrder(cleaner, next, travelMax, ignoreTriade);
-        if (compareEval(trial, bestEval) < 0) {
+        const trial = simulateOrder(cleaner, next, ctx);
+        if (compareEval(trial, bestEval, ctx.rank) < 0) {
           bestOrder = next;
           bestEval = trial;
           improved = true;
@@ -421,13 +482,14 @@ function twoOpt(
 function bestOrder(
   cleaner: BalancedCleaner,
   tasks: BalancedTask[],
-  travelMax: number,
-  ignoreTriade: boolean,
+  ctx: SolveContext,
 ): CleanerEval {
   if (tasks.length === 0) {
     return {
       cleanerId: cleaner.cleanerId,
       windowMin: 0,
+      checkoutMin: 0,
+      checkinMin: 0,
       triadeCount: 0,
       overflowMin: 0,
       travel: 0,
@@ -440,8 +502,8 @@ function bestOrder(
   const candidates = [windowOrder(tasks), nearestOrder(tasks, origin), tasks.slice()];
   let best: CleanerEval | null = null;
   for (const candidate of candidates) {
-    const improved = twoOpt(cleaner, candidate, travelMax, ignoreTriade);
-    if (!best || compareEval(improved.eval, best) < 0) best = improved.eval;
+    const improved = twoOpt(cleaner, candidate, ctx);
+    if (!best || compareEval(improved.eval, best, ctx.rank) < 0) best = improved.eval;
   }
   return best!;
 }
@@ -454,8 +516,7 @@ function evaluateAll(
   cleaners: BalancedCleaner[],
   buckets: Map<number, number[]>,
   lookup: Map<number, BalancedTask>,
-  travelMax: number,
-  ignoreTriade: boolean,
+  ctx: SolveContext,
 ): Map<number, CleanerEval> {
   const evals = new Map<number, CleanerEval>();
   for (const cleaner of cleaners) {
@@ -465,8 +526,7 @@ function evaluateAll(
       bestOrder(
         cleaner,
         ids.map((id) => lookup.get(id)!).filter(Boolean),
-        travelMax,
-        ignoreTriade,
+        ctx,
       ),
     );
   }
@@ -480,6 +540,8 @@ function scoreOf(
   targetOf: (cleanerId: number) => number,
 ): SolutionScore {
   let windowMin = 0;
+  let checkoutMin = 0;
+  let checkinMin = 0;
   let triadeCount = 0;
   let overflowMin = 0;
   let travel = 0;
@@ -488,12 +550,14 @@ function scoreOf(
     const item = evals.get(cleaner.cleanerId);
     if (!item) continue;
     windowMin += item.windowMin;
+    checkoutMin += item.checkoutMin;
+    checkinMin += item.checkinMin;
     triadeCount += item.triadeCount;
     overflowMin += item.overflowMin;
     travel += item.travel;
     workload += Math.abs(item.load - targetOf(cleaner.cleanerId));
   }
-  return { unassigned, windowMin, triadeCount, overflowMin, travel, workload };
+  return { unassigned, windowMin, checkoutMin, checkinMin, triadeCount, overflowMin, travel, workload };
 }
 
 function insertTask(
@@ -501,15 +565,14 @@ function insertTask(
   currentIds: number[],
   task: BalancedTask,
   lookup: Map<number, BalancedTask>,
-  travelMax: number,
-  ignoreTriade: boolean,
+  ctx: SolveContext,
 ): CleanerEval {
   const current = currentIds.map((id) => lookup.get(id)!).filter(Boolean);
   let best: CleanerEval | null = null;
   for (let index = 0; index <= current.length; index++) {
     const trialTasks = current.slice(0, index).concat(task, current.slice(index));
-    const trial = bestOrder(cleaner, trialTasks, travelMax, ignoreTriade);
-    if (!best || compareEval(trial, best) < 0) best = trial;
+    const trial = bestOrder(cleaner, trialTasks, ctx);
+    if (!best || compareEval(trial, best, ctx.rank) < 0) best = trial;
   }
   return best!;
 }
@@ -518,11 +581,10 @@ function improve(
   cleaners: BalancedCleaner[],
   buckets: Map<number, number[]>,
   lookup: Map<number, BalancedTask>,
-  travelMax: number,
-  ignoreTriade: boolean,
+  ctx: SolveContext,
   targetOf: (cleanerId: number) => number,
 ) {
-  let evals = evaluateAll(cleaners, buckets, lookup, travelMax, ignoreTriade);
+  let evals = evaluateAll(cleaners, buckets, lookup, ctx);
   let score = scoreOf(evals, cleaners, 0, targetOf);
   let improved = true;
   let guard = 0;
@@ -537,15 +599,15 @@ function improve(
         if (!task) continue;
         for (const dest of cleaners) {
           if (dest.cleanerId === source.cleanerId) continue;
-          if (!cleanerCanTake(dest, task, ignoreTriade)) continue;
+          if (!cleanerCanTake(dest, task, ctx.ignoreTriade)) continue;
           sourceIds.splice(index, 1);
           const destIds = buckets.get(dest.cleanerId)!;
           destIds.push(taskId);
           const nextEvals = new Map(evals);
-          nextEvals.set(source.cleanerId, bestOrder(source, sourceIds.map((id) => lookup.get(id)!), travelMax, ignoreTriade));
-          nextEvals.set(dest.cleanerId, bestOrder(dest, destIds.map((id) => lookup.get(id)!), travelMax, ignoreTriade));
+          nextEvals.set(source.cleanerId, bestOrder(source, sourceIds.map((id) => lookup.get(id)!), ctx));
+          nextEvals.set(dest.cleanerId, bestOrder(dest, destIds.map((id) => lookup.get(id)!), ctx));
           const nextScore = scoreOf(nextEvals, cleaners, 0, targetOf);
-          if (compareScore(nextScore, score) < 0) {
+          if (compareScore(nextScore, score, ctx.rank) < 0) {
             evals = nextEvals;
             score = nextScore;
             improved = true;
@@ -564,19 +626,18 @@ function improve(
         if (right.cleanerId <= left.cleanerId) continue;
         const rightIds = buckets.get(right.cleanerId)!;
         for (let i = 0; i < leftIds.length; i++) {
-          const leftTask = lookup.get(leftIds[i]);
-          if (!leftTask) continue;
           for (let j = 0; j < rightIds.length; j++) {
+            const leftTask = lookup.get(leftIds[i]);
             const rightTask = lookup.get(rightIds[j]);
-            if (!rightTask) continue;
-            if (!cleanerCanTake(left, rightTask, ignoreTriade) || !cleanerCanTake(right, leftTask, ignoreTriade)) continue;
+            if (!leftTask || !rightTask) continue;
+            if (!cleanerCanTake(left, rightTask, ctx.ignoreTriade) || !cleanerCanTake(right, leftTask, ctx.ignoreTriade)) continue;
             leftIds[i] = rightTask.taskId;
             rightIds[j] = leftTask.taskId;
             const nextEvals = new Map(evals);
-            nextEvals.set(left.cleanerId, bestOrder(left, leftIds.map((id) => lookup.get(id)!), travelMax, ignoreTriade));
-            nextEvals.set(right.cleanerId, bestOrder(right, rightIds.map((id) => lookup.get(id)!), travelMax, ignoreTriade));
+            nextEvals.set(left.cleanerId, bestOrder(left, leftIds.map((id) => lookup.get(id)!), ctx));
+            nextEvals.set(right.cleanerId, bestOrder(right, rightIds.map((id) => lookup.get(id)!), ctx));
             const nextScore = scoreOf(nextEvals, cleaners, 0, targetOf);
-            if (compareScore(nextScore, score) < 0) {
+            if (compareScore(nextScore, score, ctx.rank) < 0) {
               evals = nextEvals;
               score = nextScore;
               improved = true;
@@ -593,7 +654,11 @@ function improve(
 
 export function assignBalancedDay(input: BalancedInput): BalancedResult {
   const ignoreTriade = input.ignoreTriade === true;
-  const travelMax = travelMaxOf(input.settings);
+  const ctx: SolveContext = {
+    travelMax: travelMaxOf(input.settings),
+    ignoreTriade,
+    rank: rankableConstraintOrder(input.settings.constraintOrder),
+  };
   const tasks = input.tasks.slice().sort(compareTasks);
   const cleaners = input.cleaners.slice().sort((a, b) => a.cleanerId - b.cleanerId);
   const empty = (blocked?: BalancedBlocked): BalancedResult => ({
@@ -638,15 +703,15 @@ export function assignBalancedDay(input: BalancedInput): BalancedResult {
     let bestCleaner: BalancedCleaner | null = null;
     let bestEval: CleanerEval | null = null;
     let bestScore: SolutionScore | null = null;
-    const currentEvals = evaluateAll(cleaners, buckets, lookup, travelMax, ignoreTriade);
+    const currentEvals = evaluateAll(cleaners, buckets, lookup, ctx);
     for (const cleaner of cleaners) {
       if (!cleanerCanTake(cleaner, task, ignoreTriade)) continue;
       const currentIds = buckets.get(cleaner.cleanerId)!;
-      const trial = insertTask(cleaner, currentIds, task, lookup, travelMax, ignoreTriade);
+      const trial = insertTask(cleaner, currentIds, task, lookup, ctx);
       const nextEvals = new Map(currentEvals);
       nextEvals.set(cleaner.cleanerId, trial);
       const nextScore = scoreOf(nextEvals, cleaners, 0, targetOf);
-      if (!bestScore || compareScore(nextScore, bestScore) < 0 || (compareScore(nextScore, bestScore) === 0 && bestEval && compareEval(trial, bestEval) < 0)) {
+      if (!bestScore || compareScore(nextScore, bestScore, ctx.rank) < 0 || (compareScore(nextScore, bestScore, ctx.rank) === 0 && bestEval && compareEval(trial, bestEval, ctx.rank) < 0)) {
         bestScore = nextScore;
         bestEval = trial;
         bestCleaner = cleaner;
@@ -655,11 +720,11 @@ export function assignBalancedDay(input: BalancedInput): BalancedResult {
     if (!bestCleaner && ignoreTriade) {
       for (const cleaner of cleaners) {
         const currentIds = buckets.get(cleaner.cleanerId)!;
-        const trial = insertTask(cleaner, currentIds, task, lookup, travelMax, true);
+        const trial = insertTask(cleaner, currentIds, task, lookup, ctx);
         const nextEvals = new Map(currentEvals);
         nextEvals.set(cleaner.cleanerId, trial);
         const nextScore = scoreOf(nextEvals, cleaners, 0, targetOf);
-        if (!bestScore || compareScore(nextScore, bestScore) < 0) {
+        if (!bestScore || compareScore(nextScore, bestScore, ctx.rank) < 0) {
           bestScore = nextScore;
           bestEval = trial;
           bestCleaner = cleaner;
@@ -673,7 +738,7 @@ export function assignBalancedDay(input: BalancedInput): BalancedResult {
     buckets.get(bestCleaner.cleanerId)!.push(task.taskId);
   }
 
-  improve(cleaners, buckets, lookup, travelMax, ignoreTriade, targetOf);
+  improve(cleaners, buckets, lookup, ctx, targetOf);
 
   const assignments: BalancedAssignmentRow[] = [];
   let fifthTaskCleaners = 0;
@@ -683,7 +748,7 @@ export function assignBalancedDay(input: BalancedInput): BalancedResult {
   let totalTravelMin = 0;
   for (const cleaner of cleaners) {
     const ids = buckets.get(cleaner.cleanerId)!;
-    const evaluated = bestOrder(cleaner, ids.map((id) => lookup.get(id)!), travelMax, ignoreTriade);
+    const evaluated = bestOrder(cleaner, ids.map((id) => lookup.get(id)!), ctx);
     if (cleaner.fixedCount + ids.length > 4) fifthTaskCleaners += 1;
     assignments.push(...evaluated.rows);
     windowViolationMin += evaluated.windowMin;

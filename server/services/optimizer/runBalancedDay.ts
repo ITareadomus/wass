@@ -6,7 +6,7 @@ import { pinAlgTestProtectedTasks } from "../alg-test-containers";
 import type { HkConstraintSettings } from "../../../shared/hk-constraint-settings";
 import { DEFAULT_APARTMENT_TYPES } from "./phase2";
 import { createRun, loadLockedCleanerIds, updateRunStatus } from "./db";
-import { loadPriorityStartWindows, priorityToDbFormat } from "./priorityWindows";
+import { priorityToDbFormat } from "./priorityWindows";
 import { loadTriadeAssignmentWeights, triadeWeightOrBase } from "../triade-assignment";
 import type { WorkloadBalanceChoice } from "../../../shared/workload-balance-choice";
 
@@ -250,13 +250,6 @@ export async function runBalancedDay(
       operationId: row.operation_id == null ? null : Number(row.operation_id),
     }));
     const weights = await loadTriadeAssignmentWeights(workDate, taskSeeds, cleanerIds);
-    let priorityWindows = null;
-    try {
-      priorityWindows = await loadPriorityStartWindows();
-    } catch (error) {
-      console.warn("[balanced] Finestre priorità non disponibili:", error);
-    }
-
     const tasks: BalancedTask[] = freshRows.map((row) => ({
       taskId: Number(row.task_id),
       logisticCode: Number(row.logistic_code) || 0,
@@ -299,7 +292,6 @@ export async function runBalancedDay(
       settings: effectiveSettings,
       apartmentTypes,
       formatore,
-      priorityWindows,
       ignoreTriade,
     });
     if (solved.blocked) {

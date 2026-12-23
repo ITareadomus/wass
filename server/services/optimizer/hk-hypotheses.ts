@@ -1,5 +1,6 @@
 import pool from "../../../shared/pg-db";
 import type { HkHypothesisAssignment, HkHypothesisPickerItem } from "../../../shared/hk-assignment-hypotheses";
+import { hkRouteHypothesisVariants } from "../../../shared/hk-assignment-hypotheses";
 import type { TriadeShortage } from "../../../shared/balanced-assignment";
 import { loadHkConstraintSettings } from "./load-hk-constraints";
 import { runBalancedDay } from "./runBalancedDay";
@@ -51,6 +52,14 @@ async function loadHypothesisAssignments(runId: string): Promise<{
   return { assignments, totalTravelMin };
 }
 
+function assignmentFingerprint(assignments: HkHypothesisAssignment[]): string {
+  return assignments
+    .slice()
+    .sort((a, b) => a.taskId - b.taskId)
+    .map((row) => `${row.taskId}:${row.cleanerId}:${row.sequence}`)
+    .join("|");
+}
+
 export async function runHkAssignmentHypotheses(
   workDate: string,
   scope: AssignmentScope = "housekeeping",
@@ -58,29 +67,42 @@ export async function runHkAssignmentHypotheses(
   ignoreTriade = false,
 ): Promise<HkHypothesisPickerItem[]> {
   const settings = await loadHkConstraintSettings();
-  console.log(`[hk-hypotheses] Calcolo assegnazione per ${workDate} (${scope})${ignoreTriade ? ", triade ignorata" : ""}`);
-  const result = await runBalancedDay(workDate, settings, scope, workloadChoice, ignoreTriade);
-  if (result.status === "blocked") {
-    throw new AssignmentBlockedError(result.blocked.code, result.blocked.message, result.blocked.shortages);
-  }
-  if (result.status === "failed") {
-    throw new Error(result.error || "Assegnazione non calcolata");
-  }
-  const loaded = await loadHypothesisAssignments(result.runId);
-  return [
-    {
+  const variants = hkRouteHypothesisVariants(settings);
+  console.log(`[hk-hypotheses] Calcolo ${variants.length} ipotesi per ${workDate} (${scope})${ignoreTriade ? ", triade ignorata" : ""}`);
+
+  const hypotheses: HkHypothesisPickerItem[] = [];
+  const seen = new Set<string>();
+
+  for (const variant of variants) {
+    const result = await runBalancedDay(workDate, variant.settings, scope, workloadChoice, ignoreTriade);
+    if (result.status === "blocked") {
+      throw new AssignmentBlockedError(result.blocked.code, result.blocked.message, result.blocked.shortages);
+    }
+    if (result.status === "failed") {
+      throw new Error(result.error || "Assegnazione non calcolata");
+    }
+    const loaded = await loadHypothesisAssignments(result.runId);
+    const fingerprint = assignmentFingerprint(loaded.assignments);
+    if (seen.has(fingerprint)) continue;
+    seen.add(fingerprint);
+    hypotheses.push({
       summary: {
-        id: "assegnazione",
-        title: ignoreTriade ? "Assegnazione senza triade" : "Assegnazione",
+        id: variant.id,
+        title: variant.title,
         description: ignoreTriade
-          ? "Tutti gli appartamenti sono assegnati. La triade è stata ignorata su tua richiesta. Restano prima checkout e check-in, poi la distanza."
-          : "Tutti gli appartamenti sono assegnati. Prima checkout e check-in, poi triade, poi distanza. Il carico segue le ore scelte prima.",
+          ? `${variant.description} La triade è stata ignorata su tua richiesta.`
+          : variant.description,
         assignedTaskCount: result.summary.tasksAssigned,
         droppedTaskCount: result.summary.tasksUnassigned,
         totalTravelMin: Math.round(loaded.totalTravelMin),
       },
       runId: result.runId,
       assignments: loaded.assignments,
-    },
-  ];
+    });
+  }
+
+  if (hypotheses.length === 0) {
+    throw new Error("Nessuna assegnazione disponibile");
+  }
+  return hypotheses;
 }

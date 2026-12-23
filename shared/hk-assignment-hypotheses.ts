@@ -1,4 +1,22 @@
+import {
+  promoteConstraint,
+  rankableConstraintOrder,
+  withRankableConstraintOrder,
+  type HkConstraintSettings,
+} from "./hk-constraint-settings";
+
 export const HK_HYPOTHESIS_IDS = ["triade", "distance", "balanced"] as const;
+
+export const HK_ROUTE_HYPOTHESIS_IDS = ["gerarchia", "orari", "triade", "distanza", "carico"] as const;
+
+export type HkRouteHypothesisId = (typeof HK_ROUTE_HYPOTHESIS_IDS)[number];
+
+export interface HkRouteHypothesisVariant {
+  id: HkRouteHypothesisId;
+  title: string;
+  description: string;
+  settings: HkConstraintSettings;
+}
 
 export type HkHypothesisId = (typeof HK_HYPOTHESIS_IDS)[number];
 
@@ -88,4 +106,68 @@ export interface HkHypothesisPickerItem {
 
 export function hkHypothesisProfileById(id: HkHypothesisId): HkHypothesisProfile {
   return HK_HYPOTHESIS_PROFILES.find((profile) => profile.id === id) ?? HK_HYPOTHESIS_PROFILES[2];
+}
+
+function withOrder(settings: HkConstraintSettings, order: HkConstraintSettings["constraintOrder"]): HkConstraintSettings {
+  return { ...settings, constraintOrder: order };
+}
+
+function orderKey(settings: HkConstraintSettings): string {
+  return settings.constraintOrder.join("|");
+}
+
+/** Più giri: prima la gerarchia scelta, poi varianti che mettono un vincolo davanti. */
+export function hkRouteHypothesisVariants(settings: HkConstraintSettings): HkRouteHypothesisVariant[] {
+  const variants: HkRouteHypothesisVariant[] = [
+    {
+      id: "gerarchia",
+      title: "La tua gerarchia",
+      description:
+        "Cerca di rispettare tutti i vincoli. Se due non possono stare insieme, vince quello che hai messo più in alto.",
+      settings,
+    },
+    {
+      id: "orari",
+      title: "Orari",
+      description:
+        "Cerca di rispettare tutti i vincoli. Se serve scegliere, tiene prima checkout e check-in.",
+      settings: withOrder(
+        settings,
+        withRankableConstraintOrder(settings.constraintOrder, [
+          "checkout",
+          "checkin",
+          ...rankableConstraintOrder(settings.constraintOrder).filter((id) => id !== "checkout" && id !== "checkin"),
+        ]),
+      ),
+    },
+    {
+      id: "triade",
+      title: "Triade",
+      description:
+        "Cerca di rispettare tutti i vincoli. Se serve scegliere, tiene prima i livelli triade.",
+      settings: withOrder(settings, promoteConstraint(settings.constraintOrder, "triadeCeiling")),
+    },
+    {
+      id: "distanza",
+      title: "Distanza",
+      description:
+        "Cerca di rispettare tutti i vincoli. Se serve scegliere, tiene i giri più corti.",
+      settings: withOrder(settings, promoteConstraint(settings.constraintOrder, "travel")),
+    },
+    {
+      id: "carico",
+      title: "Carico",
+      description:
+        "Cerca di rispettare tutti i vincoli. Se serve scegliere, avvicina di più i cleaner alle ore scelte.",
+      settings: withOrder(settings, promoteConstraint(settings.constraintOrder, "workloadBalance")),
+    },
+  ];
+
+  const seen = new Set<string>();
+  return variants.filter((variant) => {
+    const key = orderKey(variant.settings);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
 }

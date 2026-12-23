@@ -53,7 +53,6 @@ function input(partial: Partial<BalancedInput> & Pick<BalancedInput, "tasks" | "
       ufficio_apt: [],
     },
     formatore: null,
-    priorityWindows: null,
     ...partial,
   };
 }
@@ -126,6 +125,26 @@ describe("assignBalancedDay", () => {
     expect(result.windowViolationMin).toBe(0);
   });
 
+  it("parte al checkout anche se è prima delle 11", () => {
+    const result = assignBalancedDay(
+      input({
+        cleaners: [cleaner({ cleanerId: 1, startMin: 10 * 60, triadeWeight: 3 })],
+        tasks: [
+          task({
+            taskId: 1,
+            cleaningMin: 60,
+            checkoutMin: 10 * 60,
+            checkinMin: 16 * 60,
+            priority: "HP",
+            triadeWeight: 2,
+          }),
+        ],
+      }),
+    );
+    expect(result.assignments).toHaveLength(1);
+    expect(result.assignments[0].startMin).toBe(10 * 60);
+  });
+
   it("non sovrappone i task ai blocchi preassegnati", () => {
     const result = assignBalancedDay(
       input({
@@ -177,5 +196,79 @@ describe("assignBalancedDay", () => {
       }),
     );
     expect(result.assignments[0].cleanerId).toBe(1);
+  });
+
+  it("se la distanza è sopra la triade e la triade è ignorata, sceglie il cleaner più vicino", () => {
+    const farHigh = cleaner({
+      cleanerId: 1,
+      triadeWeight: 3,
+      fixedCount: 1,
+      fixedWorkMin: 30,
+      fixedBlocks: [{ startMin: 10 * 60, endMin: 10 * 60 + 30, lat: 42.2, lng: 12.9 }],
+    });
+    const nearLow = cleaner({
+      cleanerId: 2,
+      triadeWeight: 1,
+      fixedCount: 1,
+      fixedWorkMin: 30,
+      fixedBlocks: [{ startMin: 10 * 60, endMin: 10 * 60 + 30, lat: 41.9, lng: 12.5 }],
+    });
+    const apartment = task({ taskId: 8, lat: 41.901, lng: 12.501, triadeWeight: 3 });
+
+    const triadeFirst = assignBalancedDay(
+      input({
+        ignoreTriade: true,
+        cleaners: [farHigh, nearLow],
+        tasks: [apartment],
+        settings: {
+          ...HK_CONSTRAINT_PRESETS.balanced,
+          travelHardMaxMin: 45,
+          constraintOrder: ["triadeCeiling", "travel", "checkout", "checkin", "workloadBalance"],
+        },
+      }),
+    );
+    const travelFirst = assignBalancedDay(
+      input({
+        ignoreTriade: true,
+        cleaners: [farHigh, nearLow],
+        tasks: [apartment],
+        settings: {
+          ...HK_CONSTRAINT_PRESETS.balanced,
+          travelHardMaxMin: 45,
+          constraintOrder: ["travel", "triadeCeiling", "checkout", "checkin", "workloadBalance"],
+        },
+      }),
+    );
+
+    expect(triadeFirst.assignments[0].cleanerId).toBe(1);
+    expect(travelFirst.assignments[0].cleanerId).toBe(2);
+  });
+
+  it("non duplica gli appartamenti quando il carico è il vincolo più alto", () => {
+    const result = assignBalancedDay(
+      input({
+        cleaners: [
+          cleaner({ cleanerId: 1, triadeWeight: 3 }),
+          cleaner({ cleanerId: 2, triadeWeight: 3 }),
+          cleaner({ cleanerId: 3, triadeWeight: 3 }),
+        ],
+        tasks: [
+          task({ taskId: 1, lat: 41.9, lng: 12.5, cleaningMin: 90 }),
+          task({ taskId: 2, lat: 41.91, lng: 12.51, cleaningMin: 60 }),
+          task({ taskId: 3, lat: 41.92, lng: 12.52, cleaningMin: 120 }),
+          task({ taskId: 4, lat: 41.93, lng: 12.53, cleaningMin: 45 }),
+          task({ taskId: 5, lat: 41.94, lng: 12.54, cleaningMin: 75 }),
+          task({ taskId: 6, lat: 41.95, lng: 12.55, cleaningMin: 30 }),
+        ],
+        settings: {
+          ...HK_CONSTRAINT_PRESETS.balanced,
+          travelHardMaxMin: 45,
+          constraintOrder: ["workloadBalance", "checkout", "checkin", "triadeCeiling", "travel"],
+        },
+      }),
+    );
+    const ids = result.assignments.map((row) => row.taskId);
+    expect(ids).toHaveLength(6);
+    expect(new Set(ids).size).toBe(6);
   });
 });

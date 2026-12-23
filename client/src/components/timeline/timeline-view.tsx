@@ -3257,32 +3257,15 @@ const buildBracePath = (x1: number, x2: number, yTop = 4, yBottom = 20) => {
                                   return taskBlockMinutes(start, end, cleaning);
                                 });
                                 const travelMinutes = cleanerTasks.map((candidate) => readTravel(candidate));
-                                const hpStart = priorityWindows
-                                  ? scheduleClockToMinutes(priorityWindows.hpStart)
-                                  : null;
                                 return reflowStartsAfterManualMove({
                                   startMinutes: starts,
                                   travelMinutes,
                                   blockMinutes,
-                                  earliestMinutes: cleanerTasks.map((candidate) => {
-                                    const checkout = scheduleClockToMinutes(
+                                  earliestMinutes: cleanerTasks.map((candidate) =>
+                                    scheduleClockToMinutes(
                                       (candidate as any).checkout_time ?? (candidate as any).checkoutTime
-                                    );
-                                    const priority = String((candidate as any).priority ?? "").trim().toLowerCase();
-                                    const priorityFloor =
-                                      hpStart != null &&
-                                      (priority === "high" ||
-                                        priority === "high_priority" ||
-                                        priority === "hp" ||
-                                        priority === "low" ||
-                                        priority === "low_priority" ||
-                                        priority === "lp")
-                                        ? hpStart
-                                        : null;
-                                    if (checkout == null) return priorityFloor;
-                                    if (priorityFloor == null) return checkout;
-                                    return Math.max(checkout, priorityFloor);
-                                  }),
+                                    )
+                                  ),
                                   pinned: cleanerTasks.map(
                                     (candidate, index) =>
                                       hasManualSchedule(candidate) ||

@@ -1,15 +1,71 @@
 export type ConstraintMode = "off" | "soft" | "hard";
 
-/** Dal più importante al meno importante, quando due vincoli della stessa forza non possono stare insieme. */
+/** Dal più importante al meno importante, quando due vincoli non possono stare insieme. */
 export const HK_CONSTRAINT_ORDER = [
   "checkout",
   "checkin",
   "triadeCeiling",
-  "formatoreTriade",
-  "workloadBalance",
-  "highLevelFirst",
   "travel",
+  "workloadBalance",
+  "formatoreTriade",
+  "highLevelFirst",
 ] as const;
+
+/** Vincoli che l'assegnazione automatica usa davvero, nell'ordine modificabile. */
+export const HK_RANKABLE_CONSTRAINTS = [
+  "checkout",
+  "checkin",
+  "triadeCeiling",
+  "travel",
+  "workloadBalance",
+] as const;
+
+export type HkRankableConstraintId = (typeof HK_RANKABLE_CONSTRAINTS)[number];
+
+export const HK_RANKABLE_CONSTRAINT_LABELS: Record<HkRankableConstraintId, { title: string; detail: string }> = {
+  checkout: {
+    title: "Partire dopo il checkout",
+    detail: "La pulizia non inizia prima che l'ospite sia uscito.",
+  },
+  checkin: {
+    title: "Finire prima del check-in",
+    detail: "La pulizia deve chiudersi prima dell'arrivo dell'ospite.",
+  },
+  triadeCeiling: {
+    title: "Livelli triade",
+    detail: "Un cleaner prende solo appartamenti del suo livello o più bassi.",
+  },
+  travel: {
+    title: "Distanza tra appartamenti",
+    detail: "I giri restano entro il massimo di minuti tra una tappa e l'altra.",
+  },
+  workloadBalance: {
+    title: "Carico di lavoro",
+    detail: "I cleaner si avvicinano alle ore scelte prima di Assegna.",
+  },
+};
+
+export function rankableConstraintOrder(value: unknown): HkRankableConstraintId[] {
+  const known = new Set<string>(HK_RANKABLE_CONSTRAINTS);
+  return constraintOrderOf(value).filter((id): id is HkRankableConstraintId => known.has(id));
+}
+
+export function withRankableConstraintOrder(
+  current: unknown,
+  rankable: readonly HkRankableConstraintId[],
+): HkConstraintRankId[] {
+  const nextRankable = rankableConstraintOrder(rankable);
+  const rest = constraintOrderOf(current).filter((id) => !nextRankable.includes(id as HkRankableConstraintId));
+  return constraintOrderOf([...nextRankable, ...rest]);
+}
+
+export function promoteConstraint(
+  order: unknown,
+  first: HkRankableConstraintId,
+): HkConstraintRankId[] {
+  const rankable = rankableConstraintOrder(order);
+  return withRankableConstraintOrder(order, [first, ...rankable.filter((id) => id !== first)]);
+}
 
 export type HkConstraintRankId = (typeof HK_CONSTRAINT_ORDER)[number];
 

@@ -2957,8 +2957,10 @@ export default function GenerateAssignments() {
       setHkHypotheses(hypotheses);
       setPreviewHypothesisId(hypotheses[0]?.summary?.id ?? null);
       toast({
-        title: "Assegnazione pronta",
-        description: "Controllala in timeline e confermala se va bene.",
+        title: hypotheses.length > 1 ? "Ipotesi pronte" : "Assegnazione pronta",
+        description: hypotheses.length > 1
+          ? "Confrontale in timeline e conferma quella che preferisci."
+          : "Controllala in timeline e confermala se va bene.",
       });
     } catch (error) {
       toast({
@@ -3550,7 +3552,11 @@ export default function GenerateAssignments() {
         </MultiSelectContext.Provider>
         )}
 
-      <AssignmentLoadingDialog open={isAssigning} />
+      <AssignmentLoadingDialog
+        open={isAssigning}
+        title="Calcolo delle ipotesi"
+        description="Sto preparando più giri diversi. Non chiudere la pagina finché non termina."
+      />
       <AssignWorkloadDialog
         open={workloadDialogOpen}
         onOpenChange={setWorkloadDialogOpen}
