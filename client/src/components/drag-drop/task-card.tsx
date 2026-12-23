@@ -1503,6 +1503,13 @@ const valueFieldClass = (editable: boolean, manual: boolean) =>
     isReadOnly ||
     resolvePreAssignedModeFromTask(displayTask) === "readonly" ||
     Boolean((displayTask as any).is_finished ?? (displayTask as any).isFinished);
+  const displayPreAssignedReadonly = resolvePreAssignedModeFromTask(displayTask) === "readonly";
+  // I pre-assegnati readonly restano chiusi sugli altri campi. Check-in e check-out
+  // si possono comunque scrivere: restano orari interni WASS e non vanno su ADAM.
+  const canEditCheckinCheckout =
+    operationsScope !== "logistics" &&
+    !isReadOnly &&
+    !Boolean((displayTask as any).is_finished ?? (displayTask as any).isFinished);
   // Eccezione: un task readonly con durata 0 si può comunque valorizzare.
   // Resta chiuso se la giornata è bloccata o la task è già finita.
   const canEditZeroDurationOnReadonly =
@@ -2815,7 +2822,9 @@ const valueFieldClass = (editable: boolean, manual: boolean) =>
       }
       toast({
         title: "Check-out aggiornato",
-        description: "Data e orario salvati su ADAM.",
+        description: displayPreAssignedReadonly
+          ? "Orario interno salvato su WASS. Non viene mandato su ADAM."
+          : "Data e orario salvati su ADAM.",
       });
       setCheckoutDialogOpen(false);
       if ((window as any).reloadAllTasks) {
@@ -2885,7 +2894,9 @@ const valueFieldClass = (editable: boolean, manual: boolean) =>
       }
       toast({
         title: "Check-in aggiornato",
-        description: "Data e orario salvati su ADAM.",
+        description: displayPreAssignedReadonly
+          ? "Orario interno salvato su WASS. Non viene mandato su ADAM."
+          : "Data e orario salvati su ADAM.",
       });
       setCheckinDialogOpen(false);
       if ((window as any).reloadAllTasks) {
@@ -3654,7 +3665,7 @@ const valueFieldClass = (editable: boolean, manual: boolean) =>
               <div>
                 <p className={cn("text-sm font-semibold text-muted-foreground flex items-center gap-1", !isLogisticsTimelineDetails && "mb-1")}>
                   Check-out
-                  {!isHousekeepingFieldsReadOnly && <Pencil className="w-3 h-3 text-muted-foreground/60" />}
+                  {canEditCheckinCheckout && <Pencil className="w-3 h-3 text-muted-foreground/60" />}
                 </p>
                 <Input
                   readOnly
@@ -3672,19 +3683,19 @@ const valueFieldClass = (editable: boolean, manual: boolean) =>
                       : "non migrato"
                   }
                   className={valueFieldClass(
-                    !isHousekeepingFieldsReadOnly,
+                    canEditCheckinCheckout,
                     hasManualCheckout(displayTask)
                   )}
-                  tabIndex={isHousekeepingFieldsReadOnly ? -1 : 0}
+                  tabIndex={canEditCheckinCheckout ? 0 : -1}
                   onFocus={(e) => {
-                    if (isHousekeepingFieldsReadOnly) e.currentTarget.blur();
+                    if (!canEditCheckinCheckout) e.currentTarget.blur();
                   }}
                   onMouseDown={(e) => {
                     e.preventDefault();
                   }}
                   onClick={(e) => {
                     e.stopPropagation();
-                    if (!isHousekeepingFieldsReadOnly) handleOpenCheckoutDialog();
+                    if (canEditCheckinCheckout) handleOpenCheckoutDialog();
                   }}
                 />
               </div>
@@ -3692,7 +3703,7 @@ const valueFieldClass = (editable: boolean, manual: boolean) =>
               <div>
                 <p className={cn("text-sm font-semibold text-muted-foreground flex items-center gap-1", !isLogisticsTimelineDetails && "mb-1")}>
                   Check-in
-                  {!isHousekeepingFieldsReadOnly && <Pencil className="w-3 h-3 text-muted-foreground/60" />}
+                  {canEditCheckinCheckout && <Pencil className="w-3 h-3 text-muted-foreground/60" />}
                 </p>
                 <Input
                   readOnly
@@ -3710,19 +3721,19 @@ const valueFieldClass = (editable: boolean, manual: boolean) =>
                       : "non migrato"
                   }
                   className={valueFieldClass(
-                    !isHousekeepingFieldsReadOnly,
+                    canEditCheckinCheckout,
                     hasManualCheckin(displayTask)
                   )}
-                  tabIndex={isHousekeepingFieldsReadOnly ? -1 : 0}
+                  tabIndex={canEditCheckinCheckout ? 0 : -1}
                   onFocus={(e) => {
-                    if (isHousekeepingFieldsReadOnly) e.currentTarget.blur();
+                    if (!canEditCheckinCheckout) e.currentTarget.blur();
                   }}
                   onMouseDown={(e) => {
                     e.preventDefault();
                   }}
                   onClick={(e) => {
                     e.stopPropagation();
-                    if (!isHousekeepingFieldsReadOnly) handleOpenCheckinDialog();
+                    if (canEditCheckinCheckout) handleOpenCheckinDialog();
                   }}
                 />
               </div>

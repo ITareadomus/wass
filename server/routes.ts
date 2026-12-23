@@ -9716,19 +9716,31 @@ function parseAnagraficaTime(raw: string): string | null {
       // prima del salvataggio PostgreSQL: se MySQL fallisce, i container restano invariati.
       const adamUpdates: string[] = [];
       const adamValues: any[] = [];
-      if (checkoutDate !== undefined) {
+      let editedTaskForAdam = updatedContainerTask;
+      if (!editedTaskForAdam && Array.isArray(timelineData?.cleaners_assignments)) {
+        for (const entry of timelineData.cleaners_assignments) {
+          const found = (entry.tasks || []).find((task: any) => taskMatchesEditTarget(task));
+          if (found) {
+            editedTaskForAdam = found;
+            break;
+          }
+        }
+      }
+      // Pre-assegnati readonly: check-in e check-out restano solo su WASS.
+      const keepCheckinCheckoutInternal = isReadonlyPreassignedTask(editedTaskForAdam);
+      if (!keepCheckinCheckoutInternal && checkoutDate !== undefined) {
         adamUpdates.push('checkout = ?');
         adamValues.push(checkoutDate);
       }
-      if (checkoutTime !== undefined) {
+      if (!keepCheckinCheckoutInternal && checkoutTime !== undefined) {
         adamUpdates.push('checkout_time = ?');
         adamValues.push(checkoutTime);
       }
-      if (checkinDate !== undefined) {
+      if (!keepCheckinCheckoutInternal && checkinDate !== undefined) {
         adamUpdates.push('checkin = ?');
         adamValues.push(checkinDate);
       }
-      if (checkinTime !== undefined) {
+      if (!keepCheckinCheckoutInternal && checkinTime !== undefined) {
         adamUpdates.push('checkin_time = ?');
         adamValues.push(checkinTime);
       }
