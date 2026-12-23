@@ -278,6 +278,12 @@ async function handoverCreatedFromMaskIsDeletable(req: any): Promise<boolean> {
   return String(access?.role || "").toLowerCase() !== "admin";
 }
 
+async function handoverRequesterIsAdmin(req: any): Promise<boolean> {
+  const { lookupAccountAccess } = await import("./services/account-access");
+  const access = await lookupAccountAccess(String(req.get("x-wass-username") || ""));
+  return String(access?.role || "").toLowerCase() === "admin";
+}
+
 // ==================== ADAM helpers (MySQL) ====================
 type ActiveAdamOpsCache = {
   fetchedAtMs: number;
@@ -2932,10 +2938,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(400).json({ error: "Scegli una categoria" });
       }
       const optionId = req.body?.optionId == null || req.body?.optionId === "" ? null : Number(req.body.optionId);
+      const taskId = req.body?.taskId == null || req.body?.taskId === "" ? null : Number(req.body.taskId);
       const saved = await appendHandoverTask(date, categoryId, {
         code: String(req.body?.code ?? ""),
         street: req.body?.street == null ? null : String(req.body.street),
         optionId: optionId != null && Number.isInteger(optionId) ? optionId : null,
+        taskId: taskId != null && Number.isInteger(taskId) ? taskId : null,
       });
       res.json(saved);
     } catch (error: any) {
@@ -2994,7 +3002,14 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const { isWorkDate, saveHandover } = await import("./services/handover");
       const date = String(req.body?.date ?? "");
       if (!isWorkDate(date)) return res.status(400).json({ error: "Data non valida" });
-      res.json(await saveHandover(date, req.body, await handoverCreatedFromMaskIsDeletable(req)));
+      const isAdmin = await handoverRequesterIsAdmin(req);
+      res.json(await saveHandover(
+        date,
+        req.body,
+        await handoverCreatedFromMaskIsDeletable(req),
+        isAdmin,
+        isAdmin,
+      ));
     } catch (error: any) {
       const { status, body } = handoverError(error, "Impossibile salvare le note operative");
       res.status(status).json(body);

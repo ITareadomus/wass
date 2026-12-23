@@ -2,9 +2,12 @@ import { Fragment, createContext, useContext, useEffect, useLayoutEffect, useMem
 import { createPortal } from "react-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { apiRequest } from "@/lib/queryClient";
+import { getStoredUser } from "@/lib/auth-role";
 import { addDays, format, startOfDay } from "date-fns";
 import { it } from "date-fns/locale";
-import { CalendarIcon, Check, ChevronDown, ChevronLeft, ChevronRight, ClipboardList, Clock, Cloud, Eraser, FileText, GripVertical, Loader2, Package, Pencil, Pin, PinOff, Plus, Star, Trash2, X } from "lucide-react";
+import { Bold, CalendarIcon, Check, ChevronDown, ChevronLeft, ChevronRight, ClipboardList, Clock, Cloud, Eraser, FileText, GripVertical, Italic, Loader2, Package, Pencil, Pin, PinOff, Plus, Star, Trash2, Underline, X } from "lucide-react";
+import { NOTE_RICH_COLORS, noteRichTextHtml, noteRichTextIsEmpty, sanitizeNoteHtml, stripNoteRichText, type NoteRichColorId } from "@shared/note-rich-text";
+import { HANDOVER_NOTICE_COLORS, parseHandoverNoticeColor, type HandoverNoticeColor } from "@shared/handover-notice-color";
 import { useToast } from "@/hooks/use-toast";
 import { usePassaggioConsegneEnabled } from "@/lib/passaggio-consegne-enabled";
 import { noteOperativeOpenDate, useNoteOperativeOpenToken } from "@/lib/note-operative-open";
@@ -107,6 +110,87 @@ type HandoverSuspendedNote = {
   done: boolean;
 };
 
+type HandoverNotice = {
+  id?: number;
+  key: string;
+  title: string;
+  body: string;
+  color: HandoverNoticeColor;
+  sortOrder: number;
+};
+
+const NOTICE_COLOR_TONE: Record<HandoverNoticeColor, {
+  box: string;
+  header: string;
+  title: string;
+  body: string;
+  icon: string;
+  line: string;
+  swatch: string;
+  label: string;
+}> = {
+  giallo: {
+    box: "border-yellow-500 bg-yellow-50 dark:border-yellow-400 dark:bg-yellow-950/40",
+    header: "bg-yellow-100 dark:bg-yellow-950/70",
+    title: "text-yellow-900 dark:text-yellow-100",
+    body: "text-yellow-950 dark:text-yellow-50",
+    icon: "text-yellow-800 hover:bg-yellow-200 dark:text-yellow-200 dark:hover:bg-yellow-900",
+    line: "border-yellow-300 dark:border-yellow-800",
+    swatch: "#eab308",
+    label: "Giallo",
+  },
+  rosso: {
+    box: "border-red-500 bg-red-50 dark:border-red-400 dark:bg-red-950/40",
+    header: "bg-red-100 dark:bg-red-950/70",
+    title: "text-red-900 dark:text-red-100",
+    body: "text-red-950 dark:text-red-50",
+    icon: "text-red-800 hover:bg-red-200 dark:text-red-200 dark:hover:bg-red-900",
+    line: "border-red-300 dark:border-red-800",
+    swatch: "#ef4444",
+    label: "Rosso",
+  },
+  arancio: {
+    box: "border-orange-500 bg-orange-50 dark:border-orange-400 dark:bg-orange-950/40",
+    header: "bg-orange-100 dark:bg-orange-950/70",
+    title: "text-orange-900 dark:text-orange-100",
+    body: "text-orange-950 dark:text-orange-50",
+    icon: "text-orange-800 hover:bg-orange-200 dark:text-orange-200 dark:hover:bg-orange-900",
+    line: "border-orange-300 dark:border-orange-800",
+    swatch: "#f97316",
+    label: "Arancio",
+  },
+  blu: {
+    box: "border-blue-600 bg-blue-50 dark:border-blue-400 dark:bg-blue-950/40",
+    header: "bg-blue-100 dark:bg-blue-950/70",
+    title: "text-blue-900 dark:text-blue-100",
+    body: "text-blue-950 dark:text-blue-50",
+    icon: "text-blue-800 hover:bg-blue-200 dark:text-blue-200 dark:hover:bg-blue-900",
+    line: "border-blue-300 dark:border-blue-800",
+    swatch: "#2563eb",
+    label: "Blu",
+  },
+  verde: {
+    box: "border-green-600 bg-green-50 dark:border-green-400 dark:bg-green-950/40",
+    header: "bg-green-100 dark:bg-green-950/70",
+    title: "text-green-900 dark:text-green-100",
+    body: "text-green-950 dark:text-green-50",
+    icon: "text-green-800 hover:bg-green-200 dark:text-green-200 dark:hover:bg-green-900",
+    line: "border-green-300 dark:border-green-800",
+    swatch: "#16a34a",
+    label: "Verde",
+  },
+  viola: {
+    box: "border-purple-600 bg-purple-50 dark:border-purple-400 dark:bg-purple-950/40",
+    header: "bg-purple-100 dark:bg-purple-950/70",
+    title: "text-purple-900 dark:text-purple-100",
+    body: "text-purple-950 dark:text-purple-50",
+    icon: "text-purple-800 hover:bg-purple-200 dark:text-purple-200 dark:hover:bg-purple-900",
+    line: "border-purple-300 dark:border-purple-800",
+    swatch: "#7c3aed",
+    label: "Viola",
+  },
+};
+
 type HandoverDoc = {
   date: string;
   title: string;
@@ -116,6 +200,7 @@ type HandoverDoc = {
   categories: HandoverCategory[];
   suspendedNotes?: HandoverSuspendedNote[];
   suspendedHistory?: HandoverSuspendedNote[];
+  notices?: HandoverNotice[];
 };
 
 function uid(): string {
@@ -540,6 +625,53 @@ function formatShortNoteDate(value: string): string {
   return `${match[3]}/${match[2]}`;
 }
 
+function requestedDateValue(value: string): Date | undefined {
+  const match = value.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!match) return undefined;
+  return new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
+}
+
+function RequestedDateButton({
+  value,
+  onChange,
+}: {
+  value: string;
+  onChange: (next: string) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  return (
+    <span className="inline-flex items-center gap-0.5">
+      <span>{formatShortNoteDate(value)}</span>
+      <Popover open={open} onOpenChange={setOpen}>
+        <PopoverTrigger asChild>
+          <button
+            type="button"
+            aria-label="Cambia data richiesta"
+            title="Cambia data richiesta"
+            className="inline-flex h-6 w-6 items-center justify-center rounded-md text-muted-foreground hover:bg-muted"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <CalendarIcon className="h-3.5 w-3.5" />
+          </button>
+        </PopoverTrigger>
+        <PopoverContent className="z-[80] w-auto p-0" align="end" data-viewer-allow="" onClick={(event) => event.stopPropagation()}>
+          <Calendar
+            mode="single"
+            selected={requestedDateValue(value)}
+            onSelect={(next) => {
+              if (!next) return;
+              onChange(format(next, "yyyy-MM-dd"));
+              setOpen(false);
+            }}
+            locale={it}
+            initialFocus
+          />
+        </PopoverContent>
+      </Popover>
+    </span>
+  );
+}
+
 function formatWeekdayNoteDate(value: string): string {
   const match = value.match(/^(\d{4})-(\d{2})-(\d{2})$/);
   if (!match) return value;
@@ -552,7 +684,388 @@ function formatWeekdayNoteDate(value: string): string {
 
 function suspendedHasContent(note: HandoverSuspendedNote): boolean {
   return Boolean(
-    note.title.trim() || note.notes.trim() || note.customerName.trim() || note.adamCode.trim() || note.addressClient.trim(),
+    note.title.trim() || !noteRichTextIsEmpty(note.notes) || note.customerName.trim() || note.adamCode.trim() || note.addressClient.trim(),
+  );
+}
+
+function noticeHasContent(notice: HandoverNotice): boolean {
+  return Boolean(notice.title.trim() || !noteRichTextIsEmpty(notice.body));
+}
+
+function NoteRichTextView({ value, className }: { value: string; className?: string }) {
+  return <div className={className} dangerouslySetInnerHTML={{ __html: noteRichTextHtml(value) }} />;
+}
+
+function selectionInside(editor: HTMLElement): boolean {
+  const selection = window.getSelection();
+  if (!selection || selection.rangeCount === 0) return false;
+  return editor.contains(selection.anchorNode);
+}
+
+function closestFormat(node: Node | null, editor: HTMLElement, tag: string): HTMLElement | null {
+  let current: Node | null = node;
+  while (current && current !== editor) {
+    if (current instanceof HTMLElement && current.tagName === tag) return current;
+    current = current.parentNode;
+  }
+  return null;
+}
+
+function unwrapElement(element: HTMLElement) {
+  const parent = element.parentNode;
+  if (!parent) return;
+  while (element.firstChild) parent.insertBefore(element.firstChild, element);
+  parent.removeChild(element);
+}
+
+function NoteRichTextField({
+  value,
+  onChange,
+  placeholder,
+  className,
+}: {
+  value: string;
+  onChange: (next: string) => void;
+  placeholder?: string;
+  className?: string;
+}) {
+  const editorRef = useRef<HTMLDivElement | null>(null);
+  const [boldOn, setBoldOn] = useState(false);
+  const [italicOn, setItalicOn] = useState(false);
+  const [underlineOn, setUnderlineOn] = useState(false);
+  const [colorOn, setColorOn] = useState<string | null>(null);
+  const empty = noteRichTextIsEmpty(value);
+
+  const syncToolbar = () => {
+    const editor = editorRef.current;
+    if (!editor || !selectionInside(editor)) return;
+    const selection = window.getSelection();
+    const node = selection?.anchorNode ?? null;
+    setBoldOn(Boolean(closestFormat(node, editor, "STRONG") || closestFormat(node, editor, "B") || document.queryCommandState("bold")));
+    setItalicOn(Boolean(closestFormat(node, editor, "EM") || closestFormat(node, editor, "I") || document.queryCommandState("italic")));
+    setUnderlineOn(Boolean(closestFormat(node, editor, "U") || document.queryCommandState("underline")));
+    const colored = closestFormat(node, editor, "SPAN");
+    setColorOn(colored?.style.color || null);
+  };
+
+  const emitChange = () => {
+    const editor = editorRef.current;
+    if (!editor) return;
+    onChange(sanitizeNoteHtml(editor.innerHTML));
+    syncToolbar();
+  };
+
+  useEffect(() => {
+    const editor = editorRef.current;
+    if (!editor) return;
+    if (document.activeElement === editor) return;
+    const next = noteRichTextHtml(value);
+    if (editor.innerHTML !== next) editor.innerHTML = next;
+  }, [value]);
+
+  const applyCommand = (command: "bold" | "italic" | "underline") => {
+    const editor = editorRef.current;
+    if (!editor) return;
+    editor.focus();
+    document.execCommand(command);
+    emitChange();
+  };
+
+  const applyColor = (colorId: NoteRichColorId) => {
+    const editor = editorRef.current;
+    if (!editor) return;
+    editor.focus();
+    const selection = window.getSelection();
+    const span = closestFormat(selection?.anchorNode ?? null, editor, "SPAN");
+    const next = NOTE_RICH_COLORS.find((color) => color.id === colorId)?.value ?? null;
+    if (span && next && (span.style.color === next || rgbColor(span.style.color) === next)) {
+      unwrapElement(span);
+    } else if (next) {
+      document.execCommand("styleWithCSS", false, "true");
+      document.execCommand("foreColor", false, next);
+    }
+    emitChange();
+  };
+
+  return (
+    <div className="space-y-1.5">
+      <div className="flex flex-wrap items-center gap-1">
+        <button
+          type="button"
+          aria-label="Grassetto"
+          title="Grassetto"
+          aria-pressed={boldOn}
+          className={cn(
+            "inline-flex h-7 w-7 items-center justify-center rounded-md border bg-background hover:bg-muted",
+            boldOn ? "border-custom-blue text-custom-blue" : "border-border text-foreground",
+          )}
+          onMouseDown={(event) => event.preventDefault()}
+          onClick={() => applyCommand("bold")}
+        >
+          <Bold className="h-3.5 w-3.5" />
+        </button>
+        <button
+          type="button"
+          aria-label="Corsivo"
+          title="Corsivo"
+          aria-pressed={italicOn}
+          className={cn(
+            "inline-flex h-7 w-7 items-center justify-center rounded-md border bg-background hover:bg-muted",
+            italicOn ? "border-custom-blue text-custom-blue" : "border-border text-foreground",
+          )}
+          onMouseDown={(event) => event.preventDefault()}
+          onClick={() => applyCommand("italic")}
+        >
+          <Italic className="h-3.5 w-3.5" />
+        </button>
+        <button
+          type="button"
+          aria-label="Sottolineatura"
+          title="Sottolineatura"
+          aria-pressed={underlineOn}
+          className={cn(
+            "inline-flex h-7 w-7 items-center justify-center rounded-md border bg-background hover:bg-muted",
+            underlineOn ? "border-custom-blue text-custom-blue" : "border-border text-foreground",
+          )}
+          onMouseDown={(event) => event.preventDefault()}
+          onClick={() => applyCommand("underline")}
+        >
+          <Underline className="h-3.5 w-3.5" />
+        </button>
+        {NOTE_RICH_COLORS.map((color) => (
+          <button
+            key={color.id}
+            type="button"
+            aria-label={`Colore ${color.label}`}
+            title={color.label}
+            aria-pressed={rgbColor(colorOn) === color.value}
+            className={cn(
+              "inline-flex h-7 w-7 items-center justify-center rounded-md border bg-background hover:bg-muted",
+              rgbColor(colorOn) === color.value ? "border-custom-blue" : "border-border",
+            )}
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={() => applyColor(color.id)}
+          >
+            <span className="h-3.5 w-3.5 rounded-full" style={{ backgroundColor: color.value }} />
+          </button>
+        ))}
+      </div>
+      <div className="relative">
+        {empty ? (
+          <span className="pointer-events-none absolute left-3 top-2 text-sm text-muted-foreground">{placeholder}</span>
+        ) : null}
+        <div
+          ref={editorRef}
+          contentEditable
+          role="textbox"
+          aria-multiline="true"
+          aria-label={placeholder}
+          className={cn(
+            "w-full overflow-y-auto rounded-md border border-input bg-background px-3 py-2 text-sm shadow-none outline-none focus-visible:ring-2 focus-visible:ring-ring",
+            className,
+          )}
+          onInput={emitChange}
+          onKeyUp={syncToolbar}
+          onMouseUp={syncToolbar}
+          onBlur={emitChange}
+        />
+      </div>
+    </div>
+  );
+}
+
+function rgbColor(value: string | null): string | null {
+  if (!value) return null;
+  const hex = value.trim().toLowerCase();
+  if (/^#[0-9a-f]{6}$/.test(hex)) return hex;
+  const rgb = hex.match(/^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/);
+  if (!rgb) return null;
+  return `#${[rgb[1], rgb[2], rgb[3]].map((part) => Number(part).toString(16).padStart(2, "0")).join("")}`;
+}
+
+function decorateNotice(notice: HandoverNotice): HandoverNotice {
+  return {
+    id: notice.id,
+    key: notice.key || (notice.id != null ? `notice-${notice.id}` : uid()),
+    title: String(notice.title ?? ""),
+    body: String(notice.body ?? ""),
+    color: parseHandoverNoticeColor(notice.color),
+    sortOrder: Number(notice.sortOrder) || 0,
+  };
+}
+
+function blankNotice(sortOrder: number): HandoverNotice {
+  return {
+    key: uid(),
+    title: "",
+    body: "",
+    color: "giallo",
+    sortOrder,
+  };
+}
+
+function NoticeBoard({
+  notices,
+  editing = false,
+  canEditDirectly = false,
+  canChangeColor = false,
+  onAdd,
+  onChange,
+  onRemove,
+}: {
+  notices: HandoverNotice[];
+  editing?: boolean;
+  canEditDirectly?: boolean;
+  canChangeColor?: boolean;
+  onAdd?: () => void;
+  onChange?: (key: string, next: HandoverNotice) => void;
+  onRemove?: (key: string) => void;
+}) {
+  const visible = [...notices]
+    .filter((notice) => editing || noticeHasContent(notice))
+    .sort((left, right) => (left.sortOrder || 0) - (right.sortOrder || 0) || (left.id ?? 0) - (right.id ?? 0));
+  const [closedKeys, setClosedKeys] = useState<Set<string>>(new Set());
+  const [directEditKey, setDirectEditKey] = useState<string | null>(null);
+  if (visible.length === 0 && !editing) return null;
+  return (
+    <div className="space-y-2">
+      {visible.map((notice) => {
+        const open = !closedKeys.has(notice.key);
+        const title = notice.title.trim() || "Avviso";
+        const noticeEditing = editing || (canEditDirectly && directEditKey === notice.key);
+        const tone = NOTICE_COLOR_TONE[parseHandoverNoticeColor(notice.color)];
+        return (
+          <section
+            key={notice.key}
+            className={cn("overflow-hidden rounded-xl border shadow-sm", tone.box)}
+          >
+            <div className={cn("flex items-center gap-2 px-3 py-1.5", tone.header)}>
+              <button
+                type="button"
+                aria-expanded={open}
+                aria-label={open ? `Chiudi avviso ${title}` : `Apri avviso ${title}`}
+                onClick={() =>
+                  setClosedKeys((current) => {
+                    const next = new Set(current);
+                    if (next.has(notice.key)) next.delete(notice.key);
+                    else next.add(notice.key);
+                    return next;
+                  })
+                }
+                className={cn("inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md", tone.icon)}
+              >
+                <ChevronDown className={cn("h-3.5 w-3.5 transition-transform", !open && "-rotate-90")} />
+              </button>
+              {noticeEditing ? (
+                <Input
+                  value={notice.title}
+                  placeholder="Titolo avviso"
+                  className={cn(fieldClass, "h-8 min-w-0 flex-1 bg-background")}
+                  onChange={(event) => onChange?.(notice.key, { ...notice, title: event.target.value })}
+                />
+              ) : (
+                <button
+                  type="button"
+                  className="min-w-0 flex-1 text-left"
+                  onClick={() =>
+                    setClosedKeys((current) => {
+                      const next = new Set(current);
+                      if (next.has(notice.key)) next.delete(notice.key);
+                      else next.add(notice.key);
+                      return next;
+                    })
+                  }
+                >
+                  <h3 className={cn("text-sm font-semibold", tone.title)}>{title}</h3>
+                </button>
+              )}
+              {noticeEditing && canChangeColor ? (
+                <Popover>
+                  <PopoverTrigger asChild>
+                    <button
+                      type="button"
+                      aria-label={`Colore avviso ${tone.label}`}
+                      title="Colore avviso"
+                      className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-border bg-background hover:bg-muted"
+                    >
+                      <span className="h-3.5 w-3.5 rounded-full" style={{ backgroundColor: tone.swatch }} />
+                    </button>
+                  </PopoverTrigger>
+                  <PopoverContent className="z-[80] w-auto p-2" align="end" data-viewer-allow="">
+                    <div className="flex items-center gap-1">
+                      {HANDOVER_NOTICE_COLORS.map((color) => {
+                        const option = NOTICE_COLOR_TONE[color];
+                        const selected = parseHandoverNoticeColor(notice.color) === color;
+                        return (
+                          <button
+                            key={color}
+                            type="button"
+                            aria-label={`Colore avviso ${option.label}`}
+                            title={option.label}
+                            aria-pressed={selected}
+                            className={cn(
+                              "inline-flex h-7 w-7 items-center justify-center rounded-md border bg-background hover:bg-muted",
+                              selected ? "border-custom-blue" : "border-border",
+                            )}
+                            onClick={() => onChange?.(notice.key, { ...notice, color })}
+                          >
+                            <span className="h-3.5 w-3.5 rounded-full" style={{ backgroundColor: option.swatch }} />
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </PopoverContent>
+                </Popover>
+              ) : null}
+              {canEditDirectly && !editing ? (
+                <button
+                  type="button"
+                  aria-label={directEditKey === notice.key ? `Fine modifica avviso ${title}` : `Modifica avviso ${title}`}
+                  title={directEditKey === notice.key ? "Fine modifica" : "Modifica avviso"}
+                  className={cn("inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md", tone.icon)}
+                  onClick={() => {
+                    setDirectEditKey((current) => (current === notice.key ? null : notice.key));
+                    setClosedKeys((current) => {
+                      const next = new Set(current);
+                      next.delete(notice.key);
+                      return next;
+                    });
+                  }}
+                >
+                  <Pencil className="h-3.5 w-3.5" />
+                </button>
+              ) : null}
+              {editing ? (
+                <button
+                  type="button"
+                  aria-label={`Elimina avviso ${title}`}
+                  title="Elimina avviso"
+                  className={cn("inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md", tone.icon)}
+                  onClick={() => onRemove?.(notice.key)}
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                </button>
+              ) : null}
+            </div>
+            {open ? (
+              <div className={cn("border-t px-3 py-2", tone.line)}>
+                {noticeEditing ? (
+                  <NoteRichTextField
+                    value={notice.body}
+                    placeholder="Testo dell'avviso"
+                    className="min-h-[140px] border-border/70 bg-background text-sm shadow-none"
+                    onChange={(body) => onChange?.(notice.key, { ...notice, body })}
+                  />
+                ) : (
+                  <NoteRichTextView value={notice.body} className={cn("text-sm leading-5", tone.body)} />
+                )}
+              </div>
+            ) : null}
+          </section>
+        );
+      })}
+      {editing ? <AddButton onClick={() => onAdd?.()}>Aggiungi avviso</AddButton> : null}
+    </div>
   );
 }
 
@@ -689,7 +1202,7 @@ function suspendedMatchesSearch(note: HandoverSuspendedNote, query: string): boo
   if (!needle) return true;
   const haystack = [
     note.title,
-    note.notes,
+    stripNoteRichText(note.notes),
     note.customerName,
     note.adamCode,
     note.addressClient,
@@ -1388,7 +1901,7 @@ function classicHandoverIsEmpty(doc: HandoverDoc): boolean {
 }
 
 function suspendedHandoverIsEmpty(doc: HandoverDoc): boolean {
-  return !(doc.suspendedNotes ?? []).some(suspendedHasContent);
+  return !(doc.suspendedNotes ?? []).some(suspendedHasContent) && !(doc.notices ?? []).some(noticeHasContent);
 }
 
 function groupFlow<T extends { bits: { choice: string | null } }>(_name: string, entries: T[]): T[] {
@@ -1726,6 +2239,7 @@ function SuspendedReadSection({
   onChange,
   onRemove,
   onReorder,
+  canEditRequestedDate = false,
 }: {
   notes: HandoverSuspendedNote[];
   onDone?: (key: string, done: boolean) => void;
@@ -1735,6 +2249,7 @@ function SuspendedReadSection({
   onChange?: (key: string, next: HandoverSuspendedNote) => void;
   onRemove?: (key: string) => void;
   onReorder?: (orderedKeys: string[]) => void;
+  canEditRequestedDate?: boolean;
 }) {
   const [sortMode, setSortMode] = useState<SuspendedSort>("priority");
   const [reorderOpen, setReorderOpen] = useState(false);
@@ -1879,7 +2394,7 @@ function SuspendedReadSection({
                 <th className="w-[22%] px-2 py-2">Titolo</th>
                 <th className="w-24 px-2 py-2">Codice ADAM</th>
                 <th className="w-[28%] px-2 py-2">Indirizzo</th>
-                <th className="w-16 px-2 py-2">Richiesta</th>
+                <th className="w-20 px-2 py-2">Richiesta</th>
                 {history ? <th className="w-20 px-2 py-2">Completata</th> : null}
                 <th className="w-[4.5rem] px-1 py-2">Fatto</th>
               </tr>
@@ -1989,8 +2504,21 @@ function SuspendedReadSection({
                           note.addressClient.trim() || "—"
                         )}
                       </td>
-                      <td className="whitespace-nowrap px-2 py-1.5" title={`Data richiesta: ${formatNoteDate(note.requestedDate)}`}>
-                        {formatShortNoteDate(note.requestedDate)}
+                      <td
+                        className="whitespace-nowrap px-2 py-1.5"
+                        title={`Data richiesta: ${formatNoteDate(note.requestedDate)}`}
+                        onClick={(event) => {
+                          if (editing && canEditRequestedDate) event.stopPropagation();
+                        }}
+                      >
+                        {editing && canEditRequestedDate ? (
+                          <RequestedDateButton
+                            value={note.requestedDate}
+                            onChange={(requestedDate) => onChange?.(note.key, { ...note, requestedDate })}
+                          />
+                        ) : (
+                          formatShortNoteDate(note.requestedDate)
+                        )}
                       </td>
                       {history ? (
                         <td className="whitespace-nowrap px-2 py-1.5" title={note.completedDate ? `Data completamento: ${formatNoteDate(note.completedDate)}` : undefined}>
@@ -2023,11 +2551,11 @@ function SuspendedReadSection({
                         <td colSpan={columnCount} className="px-3 py-2">
                           {editing ? (
                             <div className="space-y-2" onClick={(event) => event.stopPropagation()}>
-                              <Textarea
+                              <NoteRichTextField
                                 value={note.notes}
                                 placeholder="Note"
-                                onChange={(event) => onChange?.(note.key, { ...note, notes: event.target.value })}
                                 className="min-h-[56px] resize-y border-border/70 text-sm shadow-none"
+                                onChange={(notes) => onChange?.(note.key, { ...note, notes })}
                               />
                               <div className="flex items-center justify-end gap-1">
                                 {!history ? (
@@ -2059,8 +2587,8 @@ function SuspendedReadSection({
                             </div>
                           ) : (
                             <>
-                              {note.notes.trim() ? (
-                                <p className="whitespace-pre-wrap text-sm leading-5 text-foreground">{note.notes.trim()}</p>
+                              {!noteRichTextIsEmpty(note.notes) ? (
+                                <NoteRichTextView value={note.notes} className="text-sm leading-5 text-foreground" />
                               ) : (
                                 <p className="text-sm text-muted-foreground">Nessun testo.</p>
                               )}
@@ -2185,7 +2713,7 @@ function OperativeSuspendedSection({
             const title = note.title.trim();
             const customer = note.customerName.trim();
             const address = note.addressClient.trim();
-            const text = note.notes.trim();
+            const text = noteRichTextIsEmpty(note.notes) ? "" : note.notes;
             return (
               <li
                 key={note.id ?? note.key}
@@ -2231,7 +2759,7 @@ function OperativeSuspendedSection({
                   />
                 </div>
                 {!closed && text ? (
-                  <p className="mt-1.5 whitespace-pre-wrap pl-6 text-sm leading-5 text-foreground">{text}</p>
+                  <NoteRichTextView value={text} className="mt-1.5 pl-6 text-sm leading-5 text-foreground" />
                 ) : null}
               </li>
             );
@@ -2523,6 +3051,7 @@ function decorate(raw: HandoverDoc): HandoverDoc {
     })),
     suspendedNotes: (raw.suspendedNotes ?? []).map((note) => decorateSuspendedNote(note, raw.date)),
     suspendedHistory: (raw.suspendedHistory ?? []).map((note) => decorateSuspendedNote(note, raw.date)),
+    notices: (raw.notices ?? []).map((notice) => decorateNotice(notice)),
   };
 }
 
@@ -2599,8 +3128,46 @@ function suspendedPayload(note: HandoverSuspendedNote) {
     priority: note.priority,
     pinned: note.pinned,
     sortOrder: note.sortOrder,
+    requestedDate: note.requestedDate,
     done: note.done,
   };
+}
+
+function noticePayload(notice: HandoverNotice) {
+  return {
+    id: notice.id,
+    title: notice.title,
+    body: notice.body,
+    color: parseHandoverNoticeColor(notice.color),
+    sortOrder: notice.sortOrder,
+  };
+}
+
+function assignNoticeIds(local: HandoverNotice[], server: HandoverNotice[] | undefined): HandoverNotice[] {
+  if (!Array.isArray(server)) return local;
+  const unused = [...local];
+  const synced = server.map((notice) => {
+    const decorated = decorateNotice(notice);
+    const index = unused.findIndex((item) => item.id != null && item.id === notice.id);
+    const freshIndex = index >= 0 ? index : unused.findIndex((item) => item.id == null && noticeHasContent(item));
+    if (freshIndex < 0) return decorated;
+    const match = unused.splice(freshIndex, 1)[0];
+    return { ...decorated, key: match.key };
+  });
+  return [...synced, ...unused.filter((notice) => notice.id == null)];
+}
+
+function stampNoticeIds(local: HandoverNotice[], server: HandoverNotice[] | undefined): HandoverNotice[] {
+  if (!Array.isArray(server)) return local;
+  const unused = server.map((notice) => decorateNotice(notice));
+  return local.map((notice) => {
+    if (notice.id != null) return notice;
+    if (!noticeHasContent(notice)) return notice;
+    const index = unused.findIndex((item) => item.id != null);
+    if (index < 0) return notice;
+    const match = unused.splice(index, 1)[0];
+    return { ...notice, id: match.id };
+  });
 }
 
 function toPayload(doc: HandoverDoc) {
@@ -2608,6 +3175,7 @@ function toPayload(doc: HandoverDoc) {
     date: doc.date,
     suspendedNotes: (doc.suspendedNotes ?? []).filter(suspendedHasContent).map(suspendedPayload),
     suspendedHistory: (doc.suspendedHistory ?? []).filter(suspendedHasContent).map(suspendedPayload),
+    notices: (doc.notices ?? []).filter(noticeHasContent).map(noticePayload),
     categories: doc.categories.map((category) => ({
       id: category.id,
       entries: category.entries.map((entry) => ({
@@ -2850,6 +3418,8 @@ function PassaggioConsegneDialog({
 }) {
   const { toast } = useToast();
   const queryClient = useQueryClient();
+  const canEditRequestedDate = getStoredUser()?.role === "admin";
+  const canEditNoticeDirectly = canEditRequestedDate;
   const [date, setDate] = useState<Date>(() => startOfDay(workDate));
   const [mode, setMode] = useState<"read" | "edit">("read");
   const wasOpen = useRef(false);
@@ -2915,8 +3485,10 @@ function PassaggioConsegneDialog({
         materials?: CatalogMaterial[];
         suspendedNotes?: HandoverSuspendedNote[];
         suspendedHistory?: HandoverSuspendedNote[];
+        notices?: HandoverNotice[];
         lockedTaskIds?: number[];
         releasedTaskIds?: number[];
+        lockedReasons?: Record<string, string>;
       };
       const materials = Array.isArray(body.materials) ? body.materials : snapshot.materials;
       window.dispatchEvent(new CustomEvent("wass-cancelled-task-locks", {
@@ -2924,6 +3496,7 @@ function PassaggioConsegneDialog({
           date: snapshot.date,
           lockedTaskIds: Array.isArray(body.lockedTaskIds) ? body.lockedTaskIds : [],
           releasedTaskIds: Array.isArray(body.releasedTaskIds) ? body.releasedTaskIds : [],
+          lockedReasons: body.lockedReasons && typeof body.lockedReasons === "object" ? body.lockedReasons : {},
         },
       }));
       const keepLocal = gen != null && editGen.current !== gen;
@@ -2931,10 +3504,12 @@ function PassaggioConsegneDialog({
         if (!current || current.date !== snapshot.date) return current;
         const merged = mergeCatalog(current, materials);
         const sync = keepLocal ? stampSuspendedIds : assignSuspendedIds;
+        const syncNotices = keepLocal ? stampNoticeIds : assignNoticeIds;
         return {
           ...merged,
           suspendedNotes: sync(merged.suspendedNotes ?? [], body.suspendedNotes),
           suspendedHistory: sync(merged.suspendedHistory ?? [], body.suspendedHistory),
+          notices: syncNotices(merged.notices ?? [], body.notices),
         };
       };
       latest.current = apply(latest.current);
@@ -3135,6 +3710,39 @@ function PassaggioConsegneDialog({
         suspendedNotes: (current.suspendedNotes ?? []).map((note) =>
           order.has(note.key) ? { ...note, sortOrder: order.get(note.key) ?? note.sortOrder } : note,
         ),
+      }),
+      true,
+    );
+  };
+
+  const addNotice = () => {
+    writeDoc(
+      (current) => ({
+        ...current,
+        notices: [
+          ...(current.notices ?? []),
+          blankNotice(Math.max(0, ...(current.notices ?? []).map((notice) => notice.sortOrder || 0)) + 10),
+        ],
+      }),
+      true,
+    );
+  };
+
+  const patchNotice = (noticeKey: string, next: HandoverNotice) => {
+    writeDoc(
+      (current) => ({
+        ...current,
+        notices: (current.notices ?? []).map((notice) => (notice.key === noticeKey ? next : notice)),
+      }),
+      true,
+    );
+  };
+
+  const removeNotice = (noticeKey: string) => {
+    writeDoc(
+      (current) => ({
+        ...current,
+        notices: (current.notices ?? []).filter((notice) => notice.key !== noticeKey),
       }),
       true,
     );
@@ -3404,7 +4012,8 @@ function PassaggioConsegneDialog({
     if (!doc || dateKey(date) !== dateKey(workDate)) return [];
     return matchingDaySuspendedNotes(doc.suspendedNotes ?? [], dayApartmentCodes);
   }, [date, dayApartmentCodes, doc, workDate]);
-  const pageEmpty = sheet === "operative" ? classicEmpty && daySuspendedNotes.length === 0 : suspendedEmpty;
+  const noticesEmpty = !(doc?.notices ?? []).some(noticeHasContent);
+  const pageEmpty = sheet === "operative" ? classicEmpty && daySuspendedNotes.length === 0 && noticesEmpty : suspendedEmpty;
   const sheetTitle = sheet === "operative" ? "Note Operative" : "Note Sospese";
   const statusLabel = status === "saving" ? "Salvataggio…" : status === "saved" ? "Salvato" : status === "error" ? "Non salvato" : "";
 
@@ -3640,11 +4249,19 @@ function PassaggioConsegneDialog({
                     </Button>
                   </div>
                 ) : doc && sheet === "suspended" && suspendedHistoryOpen ? (
-                  <SuspendedReadSection
-                    notes={doc.suspendedHistory ?? []}
-                    onDone={markSuspendedDone}
-                    history
-                  />
+                  <>
+                    <NoticeBoard
+                      notices={doc.notices ?? []}
+                      canEditDirectly={canEditNoticeDirectly}
+                      canChangeColor={canEditNoticeDirectly}
+                      onChange={patchNotice}
+                    />
+                    <SuspendedReadSection
+                      notes={doc.suspendedHistory ?? []}
+                      onDone={markSuspendedDone}
+                      history
+                    />
+                  </>
                 ) : doc && pageEmpty && mode === "read" ? (
                   <div className="mt-4 rounded-2xl border border-dashed border-border/80 bg-card px-6 py-14 text-center">
                     <p className="text-sm font-medium text-foreground">
@@ -3662,23 +4279,51 @@ function PassaggioConsegneDialog({
                     </Button>
                   </div>
                 ) : doc && sheet === "suspended" ? (
-                  <SuspendedReadSection
-                    notes={doc.suspendedNotes ?? []}
-                    onDone={markSuspendedDone}
-                    editing={mode === "edit"}
-                    onAdd={addSuspendedNote}
-                    onChange={patchSuspendedNote}
-                    onRemove={removeSuspendedNote}
-                    onReorder={reorderSuspendedNotes}
-                  />
+                  <>
+                    <NoticeBoard
+                      notices={doc.notices ?? []}
+                      editing={mode === "edit"}
+                      canEditDirectly={canEditNoticeDirectly}
+                      canChangeColor={canEditNoticeDirectly}
+                      onAdd={addNotice}
+                      onChange={patchNotice}
+                      onRemove={removeNotice}
+                    />
+                    <SuspendedReadSection
+                      notes={doc.suspendedNotes ?? []}
+                      onDone={markSuspendedDone}
+                      editing={mode === "edit"}
+                      onAdd={addSuspendedNote}
+                      onChange={patchSuspendedNote}
+                      onRemove={removeSuspendedNote}
+                      onReorder={reorderSuspendedNotes}
+                      canEditRequestedDate={canEditRequestedDate}
+                    />
+                  </>
                 ) : doc && mode === "read" ? (
-                  <ReadSheet
-                    doc={doc}
-                    daySuspendedNotes={daySuspendedNotes}
-                    onSuspendedDone={markSuspendedDone}
-                  />
+                  <>
+                    <NoticeBoard
+                      notices={doc.notices ?? []}
+                      canEditDirectly={canEditNoticeDirectly}
+                      canChangeColor={canEditNoticeDirectly}
+                      onChange={patchNotice}
+                    />
+                    <ReadSheet
+                      doc={doc}
+                      daySuspendedNotes={daySuspendedNotes}
+                      onSuspendedDone={markSuspendedDone}
+                    />
+                  </>
                 ) : doc ? (
                   <>
+                    <NoticeBoard
+                      notices={doc.notices ?? []}
+                      editing
+                      canChangeColor={canEditNoticeDirectly}
+                      onAdd={addNotice}
+                      onChange={patchNotice}
+                      onRemove={removeNotice}
+                    />
                     {globals.map((category) => {
                       const choice = category.fields.find((field) => field.kind === "choice" && field.options.length > 0);
                       return (

@@ -1415,6 +1415,7 @@ const valueFieldClass = (editable: boolean, manual: boolean) =>
           optionId,
           code: noteCode,
           street: String((task as any).address ?? "").trim() || null,
+          taskId: Number((task as any).task_id ?? (task as any).id) || null,
         }),
       });
       const body = await response.json().catch(() => ({}));
@@ -1424,6 +1425,7 @@ const valueFieldClass = (editable: boolean, manual: boolean) =>
           date: effectiveWorkDate,
           lockedTaskIds: Array.isArray(body?.lockedTaskIds) ? body.lockedTaskIds : [],
           releasedTaskIds: Array.isArray(body?.releasedTaskIds) ? body.releasedTaskIds : [],
+          lockedReasons: body?.lockedReasons && typeof body.lockedReasons === "object" ? body.lockedReasons : {},
         },
       }));
       window.dispatchEvent(new CustomEvent("wass-handover-changed", {

@@ -560,17 +560,26 @@ export default function GenerateAssignments() {
 
   useEffect(() => {
     const onCancelledLocks = (event: Event) => {
-      const detail = (event as CustomEvent<{ date?: string; lockedTaskIds?: number[]; releasedTaskIds?: number[] }>).detail;
+      const detail = (event as CustomEvent<{
+        date?: string;
+        lockedTaskIds?: number[];
+        releasedTaskIds?: number[];
+        lockedReasons?: Record<string, string>;
+      }>).detail;
       const year = selectedDate.getFullYear();
       const month = String(selectedDate.getMonth() + 1).padStart(2, "0");
       const day = String(selectedDate.getDate()).padStart(2, "0");
       if (!detail || detail.date !== `${year}-${month}-${day}`) return;
       const locked = new Set((detail.lockedTaskIds ?? []).map((id) => Number(id)));
       const released = new Set((detail.releasedTaskIds ?? []).map((id) => Number(id)));
+      const reasons = detail.lockedReasons ?? {};
       const apply = (tasks: Task[]) => tasks.map((task) => {
         const id = Number((task as { task_id?: number; id?: string | number }).task_id ?? (task as { id?: string | number }).id);
-        if (locked.has(id)) return { ...task, locked: true, locked_reason: "Task Annullati" };
-        if (released.has(id) && (task as { locked_reason?: string | null }).locked_reason === "Task Annullati") {
+        if (locked.has(id)) {
+          return { ...task, locked: true, locked_reason: reasons[String(id)] || reasons[id as unknown as string] || "Task Annullati" };
+        }
+        const reason = (task as { locked_reason?: string | null }).locked_reason;
+        if (released.has(id) && (reason === "Task Annullati" || reason === "Task doppi")) {
           return { ...task, locked: false, locked_reason: null };
         }
         return task;
