@@ -12,9 +12,13 @@ import {
 import { useToast } from "@/hooks/use-toast";
 import { getStoredUser } from "@/lib/auth-role";
 import { parseHkConstraintSettings, parseHkProfileLibrary, type HkConstraintSettings, type HkProfileLibrary } from "@shared/hk-constraint-settings";
-import { Loader2, SlidersHorizontal } from "lucide-react";
+import { ChevronDown, Loader2, SlidersHorizontal } from "lucide-react";
 
-export function AlgTestAlgorithmSettingsButton() {
+export function AlgTestAlgorithmSettingsButton({
+  trigger = "button",
+}: {
+  trigger?: "button" | "arrow";
+}) {
   const { toast } = useToast();
   const [open, setOpen] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -90,23 +94,38 @@ export function AlgTestAlgorithmSettingsButton() {
 
   return (
     <>
-      <Button
-        type="button"
-        variant="outline"
-        size="sm"
-        className="border-amber-400 bg-background"
-        data-viewer-allow=""
-        onClick={() => setOpen(true)}
-      >
-        <SlidersHorizontal className="mr-2 h-4 w-4" />
-        Impostazioni algoritmo
-      </Button>
+      {trigger === "arrow" ? (
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          className="rounded-none px-2 text-black hover:bg-custom-blue/80 dark:text-white"
+          data-viewer-allow=""
+          aria-label="Impostazioni algoritmo"
+          title="Impostazioni algoritmo"
+          onClick={() => setOpen(true)}
+        >
+          <ChevronDown className="h-4 w-4" />
+        </Button>
+      ) : (
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          className="border-amber-400 bg-background"
+          data-viewer-allow=""
+          onClick={() => setOpen(true)}
+        >
+          <SlidersHorizontal className="mr-2 h-4 w-4" />
+          Impostazioni algoritmo
+        </Button>
+      )}
       <Dialog open={open} onOpenChange={setOpen}>
         <DialogContent className="flex max-h-[85vh] max-w-4xl flex-col overflow-hidden" data-viewer-allow="">
           <DialogHeader>
             <DialogTitle>Impostazioni algoritmo</DialogTitle>
             <DialogDescription>
-              Sposta i vincoli per cambiare quale conta prima. Il massimo di viaggio vale per la prova e anche per Assegna sulla giornata vera.
+              Sposta i vincoli per cambiare quale conta prima. Il massimo di viaggio vale per Assegna sulla giornata vera e per la prova algoritmo.
             </DialogDescription>
           </DialogHeader>
           <div className="min-h-0 flex-1 overflow-y-auto pr-1">

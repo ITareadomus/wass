@@ -3202,6 +3202,12 @@ export default function GenerateAssignments() {
                   <><CalendarIcon className="w-4 h-4" /> Assegna</>
                 )}
               </Button>
+              {isOfficeScope ? null : (
+                <>
+                  <div className="h-6 w-px bg-black/20 dark:bg-white/20" />
+                  <AlgTestAlgorithmSettingsButton trigger="arrow" />
+                </>
+              )}
               </div>
             </div>
 
