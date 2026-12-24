@@ -285,6 +285,7 @@ export class PgDailyAssignmentsService {
     try {
       await query(`ALTER TABLE cleaners ADD COLUMN IF NOT EXISTS start_time_manual BOOLEAN NOT NULL DEFAULT FALSE`);
       await query(`ALTER TABLE cleaners ADD COLUMN IF NOT EXISTS end_time_manual BOOLEAN NOT NULL DEFAULT FALSE`);
+      await query(`ALTER TABLE cleaners ADD COLUMN IF NOT EXISTS monthly_hours DECIMAL(8,2) DEFAULT 0`);
       await query(`
         CREATE TABLE IF NOT EXISTS cleaner_anagrafica (
           cleaner_id INTEGER PRIMARY KEY,
@@ -1177,6 +1178,7 @@ export class PgDailyAssignmentsService {
           active BOOLEAN DEFAULT true,
           ranking INTEGER DEFAULT 0,
           counter_hours DECIMAL(6,2) DEFAULT 0,
+          monthly_hours DECIMAL(8,2) DEFAULT 0,
           counter_days INTEGER DEFAULT 0,
           available BOOLEAN DEFAULT true,
           contract_type VARCHAR(50),
@@ -1190,6 +1192,7 @@ export class PgDailyAssignmentsService {
           UNIQUE(driver_id, work_date)
         )
       `);
+      await query(`ALTER TABLE IF EXISTS lg_drivers ADD COLUMN IF NOT EXISTS monthly_hours DECIMAL(8,2) DEFAULT 0`);
       await query(`CREATE INDEX IF NOT EXISTS idx_lg_drivers_work_date ON lg_drivers(work_date)`);
       await query(`CREATE INDEX IF NOT EXISTS idx_lg_drivers_driver_id ON lg_drivers(driver_id)`);
       await query(`CREATE INDEX IF NOT EXISTS idx_lg_drivers_active ON lg_drivers(active)`);
@@ -4621,7 +4624,7 @@ export class PgDailyAssignmentsService {
       const result = await query(`
         SELECT 
           c.cleaner_id as id, c.name, c.lastname, c.role, c.active, c.ranking,
-          c.counter_hours, c.counter_days, c.available, c.contract_type,
+          c.counter_hours, c.monthly_hours, c.counter_days, c.available, c.contract_type,
           c.preferred_customers, c.telegram_id, c.start_time, c.end_time,
           COALESCE(c.start_time_manual, false) AS start_time_manual,
           COALESCE(c.end_time_manual, false) AS end_time_manual,
@@ -4656,7 +4659,7 @@ export class PgDailyAssignmentsService {
       const result = await query(`
         SELECT 
           c.cleaner_id as id, c.name, c.lastname, c.role, c.active, c.ranking,
-          c.counter_hours, c.counter_days, c.available, c.contract_type,
+          c.counter_hours, c.monthly_hours, c.counter_days, c.available, c.contract_type,
           c.preferred_customers, c.telegram_id, c.start_time, c.end_time,
           COALESCE(c.start_time_manual, false) AS start_time_manual,
           COALESCE(c.end_time_manual, false) AS end_time_manual,
@@ -4690,7 +4693,7 @@ export class PgDailyAssignmentsService {
       const result = await query(`
         SELECT 
           c.cleaner_id as id, c.name, c.lastname, c.role, c.active, c.ranking,
-          c.counter_hours, c.counter_days, c.available, c.contract_type,
+          c.counter_hours, c.monthly_hours, c.counter_days, c.available, c.contract_type,
           c.preferred_customers, c.telegram_id, c.start_time, c.end_time,
           COALESCE(c.start_time_manual, false) AS start_time_manual,
           COALESCE(c.end_time_manual, false) AS end_time_manual,
@@ -4722,7 +4725,7 @@ export class PgDailyAssignmentsService {
       const result = await query(`
         SELECT
           c.cleaner_id as id, c.name, c.lastname, c.role, c.active, c.ranking,
-          c.counter_hours, c.counter_days, c.available, c.contract_type,
+          c.counter_hours, c.monthly_hours, c.counter_days, c.available, c.contract_type,
           c.preferred_customers, c.telegram_id, c.start_time, c.end_time,
           COALESCE(c.start_time_manual, false) AS start_time_manual,
           COALESCE(c.end_time_manual, false) AS end_time_manual,
@@ -4776,7 +4779,7 @@ export class PgDailyAssignmentsService {
         `
         SELECT
           d.driver_id as id, d.name, d.lastname, d.role, d.active, d.ranking,
-          d.counter_hours, d.counter_days, d.available, d.contract_type,
+          d.counter_hours, d.monthly_hours, d.counter_days, d.available, d.contract_type,
           d.preferred_customers, d.telegram_id, d.start_time, d.end_time,
           ca.alias
         FROM lg_drivers d
@@ -4805,7 +4808,7 @@ export class PgDailyAssignmentsService {
         `
         SELECT
           d.driver_id as id, d.name, d.lastname, d.role, d.active, d.ranking,
-          d.counter_hours, d.counter_days, d.available, d.contract_type,
+          d.counter_hours, d.monthly_hours, d.counter_days, d.available, d.contract_type,
           d.preferred_customers, d.telegram_id, d.start_time, d.end_time,
           ca.alias
         FROM lg_drivers d
@@ -4848,10 +4851,10 @@ export class PgDailyAssignmentsService {
           `
           INSERT INTO lg_drivers
           (driver_id, work_date, name, lastname, role, active, ranking,
-           counter_hours, counter_days, available, contract_type,
+           counter_hours, monthly_hours, counter_days, available, contract_type,
            preferred_customers, telegram_id, start_time, end_time,
            created_at, updated_at)
-          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, NOW(), NOW())
+          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, NOW(), NOW())
         `,
           [
             d.id,
@@ -4862,6 +4865,7 @@ export class PgDailyAssignmentsService {
             d.active !== false,
             d.ranking || 0,
             d.counter_hours || 0,
+            d.monthly_hours || 0,
             d.counter_days || 0,
             d.available !== false,
             d.contract_type || null,
@@ -4974,10 +4978,10 @@ export class PgDailyAssignmentsService {
         await client.query(`
           INSERT INTO cleaners 
           (cleaner_id, work_date, name, lastname, role, active, ranking,
-           counter_hours, counter_days, available, contract_type,
+           counter_hours, monthly_hours, counter_days, available, contract_type,
            preferred_customers, telegram_id, start_time, end_time, start_time_manual, end_time_manual,
            created_at, updated_at)
-          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, NOW(), NOW())
+          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, NOW(), NOW())
         `, [
           cleaner.id,
           workDate,
@@ -4987,6 +4991,7 @@ export class PgDailyAssignmentsService {
           cleaner.active !== false,
           cleaner.ranking || 0,
           cleaner.counter_hours || 0,
+          cleaner.monthly_hours || 0,
           cleaner.counter_days || 0,
           cleaner.available !== false,
           cleaner.contract_type || null,

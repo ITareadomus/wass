@@ -11,6 +11,14 @@ def _today():
 def _monday_of(d):
     return d - timedelta(days=d.weekday())
 
+def _month_start(d):
+    return d.replace(day=1)
+
+def _next_month_start(d):
+    if d.month == 12:
+        return d.replace(year=d.year + 1, month=1, day=1)
+    return d.replace(month=d.month + 1, day=1)
+
 def _daterange(start, end_excl):
     cur = start
     while cur < end_excl:
@@ -51,6 +59,8 @@ day_before_target = target_date - timedelta(days=1)
 # Questo permette di vedere le ore corrette anche per date future
 week_start = _monday_of(target_date)
 week_end_excl = week_start + timedelta(days=7)  # [week_start, week_end_excl)
+month_start = _month_start(target_date)
+month_end_excl = _next_month_start(target_date)  # [month_start, month_end_excl)
 
 # --- CONNESSIONE DB -----------------------------------------------------
 conn = mysql.connector.connect(**db_config)
@@ -91,6 +101,24 @@ cur.execute("""        SELECT user_id,
 """, (week_start, week_end_excl))
 weekly_rows = cur.fetchall()
 weekly_hours = {r["user_id"]: float(r["weekly_hours"] or 0.0) for r in weekly_rows}
+
+# 2b) Ore mensili (stessa fonte e stessa formula delle ore settimanali)
+cur.execute("""        SELECT user_id,
+           ROUND(SUM(
+               CASE
+                 WHEN duration IS NULL OR duration = '' THEN 0
+                 WHEN INSTR(duration, ':') > 0 THEN
+                      CAST(SUBSTRING_INDEX(duration, ':', 1) AS DECIMAL(10,2))
+                    + CAST(SUBSTRING_INDEX(duration, ':', -1) AS DECIMAL(10,2))/60
+                 ELSE CAST(duration AS DECIMAL(10,2))
+               END
+           ), 2) AS monthly_hours
+    FROM app_housekeeping_report
+    WHERE updated_at >= %s AND updated_at < %s
+    GROUP BY user_id
+""", (month_start, month_end_excl))
+monthly_rows = cur.fetchall()
+monthly_hours = {r["user_id"]: float(r["monthly_hours"] or 0.0) for r in monthly_rows}
 
 # 3) Date lavorate nei 60 giorni prima della data selezionata (per streak rispetto a target_date)
 # Streak = giorni consecutivi lavorati fino al giorno prima di target_date (es. convocazioni per domani → fino a oggi)
@@ -189,7 +217,7 @@ try:
             # Li preserveremo se non sono in ADAM
             roster_sql = """
                 SELECT c.cleaner_id, c.name, c.lastname, c.role, c.active, c.ranking,
-                       c.counter_hours, c.counter_days, c.available, c.contract_type,
+                       c.counter_hours, c.monthly_hours, c.counter_days, c.available, c.contract_type,
                        c.preferred_customers, c.telegram_id, c.start_time, c.end_time,
                        COALESCE(c.start_time_manual, false) AS start_time_manual,
                        COALESCE(c.end_time_manual, false) AS end_time_manual,
@@ -220,6 +248,7 @@ try:
                     "active": row["active"],
                     "ranking": row["ranking"],
                     "counter_hours": float(row["counter_hours"]) if row["counter_hours"] else 0.0,
+                    "monthly_hours": float(row["monthly_hours"]) if row.get("monthly_hours") else 0.0,
                     "counter_days": int(row["counter_days"]) if row["counter_days"] else 0,
                     "available": row["available"],
                     "contract_type": row["contract_type"],
@@ -295,6 +324,8 @@ for u in cleaners:
 
     # counter_hours: ore lavorate nella settimana target da app_housekeeping_report (query #2)
     counter_hours = weekly_hours.get(cid, 0.0)
+    # monthly_hours: ore lavorate nel mese della data target (stessa fonte)
+    monthly_hours_value = monthly_hours.get(cid, 0.0)
 
     # counter_days: giorni consecutivi lavorati fino al giorno prima della data target.
     # - Se target_date > oggi (es. programma di domani): lo streak si basa su day_before_target (oggi).
@@ -321,6 +352,7 @@ for u in cleaners:
         "active": bool(u.get("active")),
         "ranking": 0,
         "counter_hours": counter_hours,
+        "monthly_hours": monthly_hours_value,
         "counter_days": counter_days,
         "available": bool(available),
         "contract_type": contract_map.get(u.get("contract_type_id"), u.get("contract_type_id")),

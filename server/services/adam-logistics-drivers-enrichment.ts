@@ -1,4 +1,4 @@
-import { addDays, format, parseISO, startOfWeek, subDays } from "date-fns";
+import { addDays, addMonths, format, parseISO, startOfMonth, startOfWeek, subDays } from "date-fns";
 import * as mysql from "mysql2/promise";
 import { databaseConfig } from "../../config/database";
 import {
@@ -41,6 +41,7 @@ function streakEndingAt(workedByUser: Map<number, Set<string>>, uid: number, las
 
 type MysqlDriverStats = {
   counter_hours: number;
+  monthly_hours: number;
   counter_days: number;
   contract_type: string | null;
 };
@@ -59,6 +60,8 @@ async function loadMysqlDriverStatsOnConnection(
 
   const weekStart = startOfWeek(targetDate, { weekStartsOn: 1 });
   const weekEndExcl = addDays(weekStart, 7);
+  const monthStart = startOfMonth(targetDate);
+  const monthEndExcl = addMonths(monthStart, 1);
   const dayBeforeTargetStr = format(subDays(targetDate, 1), "yyyy-MM-dd");
   const startWindowStr = format(subDays(targetDate, 60), "yyyy-MM-dd");
 
@@ -100,6 +103,28 @@ async function loadMysqlDriverStatsOnConnection(
     if (Number.isFinite(id)) weeklyHours.set(id, Number(r?.weekly_hours) || 0);
   }
 
+  const [monthlyRows]: any = await conn.execute(
+    `SELECT user_id,
+      ROUND(SUM(
+        CASE
+          WHEN duration IS NULL OR duration = '' THEN 0
+          WHEN INSTR(duration, ':') > 0 THEN
+               CAST(SUBSTRING_INDEX(duration, ':', 1) AS DECIMAL(10,2))
+             + CAST(SUBSTRING_INDEX(duration, ':', -1) AS DECIMAL(10,2))/60
+          ELSE CAST(duration AS DECIMAL(10,2))
+        END
+      ), 2) AS monthly_hours
+    FROM app_housekeeping_report
+    WHERE updated_at >= ? AND updated_at < ?
+    GROUP BY user_id`,
+    [monthStart, monthEndExcl]
+  );
+  const monthlyHours = new Map<number, number>();
+  for (const r of Array.isArray(monthlyRows) ? monthlyRows : []) {
+    const id = Number(r?.user_id);
+    if (Number.isFinite(id)) monthlyHours.set(id, Number(r?.monthly_hours) || 0);
+  }
+
   const [dateRows]: any = await conn.execute(
     `SELECT user_id, DATE(updated_at) AS d
      FROM app_housekeeping_report
@@ -121,6 +146,7 @@ async function loadMysqlDriverStatsOnConnection(
 
   for (const uid of userIds) {
     const counter_hours = weeklyHours.get(uid) ?? 0;
+    const monthly_hours = monthlyHours.get(uid) ?? 0;
     let counter_days = 0;
 
     if (isFutureTarget) {
@@ -140,6 +166,7 @@ async function loadMysqlDriverStatsOnConnection(
 
     out.set(uid, {
       counter_hours,
+      monthly_hours,
       counter_days,
       contract_type: contractByUser.get(uid) ?? null,
     });
@@ -151,7 +178,7 @@ async function loadMysqlDriverStatsOnConnection(
 /**
  * Arricchimento roster / convocati driver: ultimo giorno con report (app_housekeeping_report),
  * show_plus_one (in programma senza report per workDate),
- * e da MySQL: ore settimana, giorni lavorati consecutivi, tipo contratto (come extract_logistics_drivers.py).
+ * e da MySQL: ore settimana, ore mese, giorni lavorati consecutivi, tipo contratto (come extract_logistics_drivers.py).
  */
 export async function enrichLogisticsDriversFromAdam(workDate: string, drivers: any[]): Promise<any[]> {
   if (!drivers?.length) return drivers;
@@ -223,6 +250,7 @@ export async function enrichLogisticsDriversFromAdam(workDate: string, drivers: 
       ...(stats
         ? {
             counter_hours: stats.counter_hours,
+            monthly_hours: stats.monthly_hours,
             counter_days: stats.counter_days,
             contract_type: stats.contract_type ?? d.contract_type ?? null,
           }

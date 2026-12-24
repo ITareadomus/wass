@@ -56,6 +56,7 @@ export type HandoverMaterialLine = {
 
 export type HandoverEntry = {
   id?: number;
+  customerName: string;
   values: Record<string, string>;
   materials: HandoverMaterialLine[];
 };
@@ -617,6 +618,52 @@ function parseQuantity(value: unknown): number {
   return number;
 }
 
+let entryCustomerColumnReady = false;
+
+async function ensureEntryCustomerColumn(conn: mysql.Connection): Promise<void> {
+  if (entryCustomerColumnReady) return;
+  const [rows] = await conn.query<RowDataPacket[]>(
+    `SELECT COLUMN_NAME
+     FROM information_schema.COLUMNS
+     WHERE TABLE_SCHEMA = DATABASE()
+       AND TABLE_NAME = 'app_handover_entry'
+       AND COLUMN_NAME = 'customer_name'`,
+  );
+  if (rows.length === 0) {
+    await conn.query(
+      `ALTER TABLE app_handover_entry
+       ADD COLUMN customer_name VARCHAR(255) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT ''`,
+    );
+    await conn.query(
+      `UPDATE app_handover_entry e
+       INNER JOIN app_handover_value v ON v.entry_id = e.id
+       INNER JOIN app_handover_field f ON f.id = v.field_id AND f.kind = 'adam_code'
+       INNER JOIN app_structures s ON s.logistic_code = v.value
+       LEFT JOIN app_customers c ON c.id = s.customer_id
+       SET e.customer_name = TRIM(c.name)
+       WHERE e.customer_name = ''
+         AND c.name IS NOT NULL
+         AND TRIM(c.name) <> ''`,
+    );
+  }
+  entryCustomerColumnReady = true;
+}
+
+async function customerNameForAdamCode(conn: mysql.Connection, code: string): Promise<string> {
+  const logisticCode = code.trim();
+  if (!logisticCode) return "";
+  const [rows] = await conn.query<RowDataPacket[]>(
+    `SELECT c.name AS customer_name
+     FROM app_structures s
+     LEFT JOIN app_customers c ON c.id = s.customer_id
+     WHERE s.logistic_code = ?
+     ORDER BY s.active DESC, s.id DESC
+     LIMIT 1`,
+    [logisticCode],
+  );
+  return String(rows[0]?.customer_name ?? "").trim();
+}
+
 async function ensureHandover(conn: mysql.Connection, date: string): Promise<number> {
   const [existing] = await conn.query<RowDataPacket[]>(`SELECT id FROM app_handover WHERE work_date = ?`, [date]);
   if (existing[0]) return asNumber(existing[0].id);
@@ -743,14 +790,20 @@ async function loadCategories(conn: mysql.Connection, handoverId: number): Promi
     }
   }
 
+  await ensureEntryCustomerColumn(conn);
   const [entryRows] = await conn.query<RowDataPacket[]>(
-    `SELECT id, category_id FROM app_handover_entry WHERE handover_id = ? ORDER BY sort_order, id`,
+    `SELECT id, category_id, customer_name FROM app_handover_entry WHERE handover_id = ? ORDER BY sort_order, id`,
     [handoverId],
   );
-  const entriesByCategory = new Map<number, { id: number; values: Record<string, string>; materials: HandoverMaterialLine[] }[]>();
+  const entriesByCategory = new Map<number, { id: number; customerName: string; values: Record<string, string>; materials: HandoverMaterialLine[] }[]>();
   const entryIds: number[] = [];
   for (const row of entryRows) {
-    const entry = { id: asNumber(row.id), values: {}, materials: [] as HandoverMaterialLine[] };
+    const entry = {
+      id: asNumber(row.id),
+      customerName: String(row.customer_name ?? ""),
+      values: {},
+      materials: [] as HandoverMaterialLine[],
+    };
     entryIds.push(entry.id);
     const list = entriesByCategory.get(asNumber(row.category_id)) ?? [];
     list.push(entry);
@@ -797,13 +850,19 @@ async function loadCategories(conn: mysql.Connection, handoverId: number): Promi
   return categories.map((category) => ({
     ...category,
     fields: fieldsByCategory.get(category.id) ?? [],
-    entries: (entriesByCategory.get(category.id) ?? []).map(({ id, values, materials }) => ({ id, values, materials })),
+    entries: (entriesByCategory.get(category.id) ?? []).map(({ id, customerName, values, materials }) => ({
+      id,
+      customerName,
+      values,
+      materials,
+    })),
   }));
 }
 
 export async function loadHandover(date: string): Promise<HandoverDocument> {
   if (!isWorkDate(date)) throw new HandoverError(400, "Data non valida");
   return withConn(async (conn) => {
+    await ensureEntryCustomerColumn(conn);
     const handoverId = await ensureHandover(conn, date);
     const settings = await readSettings(conn);
     return {
@@ -823,6 +882,7 @@ export async function loadHandover(date: string): Promise<HandoverDocument> {
 export async function peekHandover(date: string): Promise<HandoverDocument> {
   if (!isWorkDate(date)) throw new HandoverError(400, "Data non valida");
   return withConn(async (conn) => {
+    await ensureEntryCustomerColumn(conn);
     const settings = await readSettings(conn);
     const [existing] = await conn.query<RowDataPacket[]>(`SELECT id FROM app_handover WHERE work_date = ?`, [date]);
     if (!existing[0]) {
@@ -946,6 +1006,7 @@ export async function appendHandoverTask(
   ok: true;
   categoryId: number;
   entryId: number;
+  customerName: string;
   values: Record<string, string>;
   lockedTaskIds: number[];
   releasedTaskIds: number[];
@@ -955,6 +1016,7 @@ export async function appendHandoverTask(
   const code = input.code.trim();
   if (!code) throw new HandoverError(400, "Manca il codice ADAM");
   const saved = await withTx(async (conn) => {
+    await ensureEntryCustomerColumn(conn);
     const handoverId = await ensureHandover(conn, date);
     const fields = (await readFieldMap(conn, handoverId)).get(categoryId);
     if (!fields) throw new HandoverError(400, "Sezione sconosciuta");
@@ -970,9 +1032,10 @@ export async function appendHandoverTask(
       `SELECT COALESCE(MAX(sort_order), 0) AS n FROM app_handover_entry WHERE handover_id = ? AND category_id = ?`,
       [handoverId, categoryId],
     );
+    const customerName = await customerNameForAdamCode(conn, code);
     const [inserted] = await conn.query<ResultSetHeader>(
-      `INSERT INTO app_handover_entry (handover_id, category_id, sort_order) VALUES (?, ?, ?)`,
-      [handoverId, categoryId, asNumber(maxRow[0]?.n) + 10],
+      `INSERT INTO app_handover_entry (handover_id, category_id, sort_order, customer_name) VALUES (?, ?, ?, ?)`,
+      [handoverId, categoryId, asNumber(maxRow[0]?.n) + 10, customerName],
     );
     const entryId = asNumber(inserted.insertId);
     const values: Array<[number, string]> = [];
@@ -992,6 +1055,7 @@ export async function appendHandoverTask(
       ok: true as const,
       categoryId,
       entryId,
+      customerName,
       values: Object.fromEntries(values.map(([fieldId, value]) => [String(fieldId), value])),
     };
   });
@@ -1244,6 +1308,7 @@ export async function saveHandover(
   }
 
   const saved = await withTx(async (conn) => {
+    await ensureEntryCustomerColumn(conn);
     const handoverId = await ensureHandover(conn, date);
     const fieldsByCategory = await readFieldMap(conn, handoverId);
     const keptDeletedLines = await snapshotDeletedMaterialLines(conn, handoverId, fieldsByCategory);
@@ -1273,9 +1338,10 @@ export async function saveHandover(
           if (!fieldIsVisible(field, values, fields)) delete values[String(field.id)];
         }
 
+        const customerName = String(rawEntry.customerName ?? "").trim().slice(0, 255);
         const [inserted] = await conn.query<ResultSetHeader>(
-          `INSERT INTO app_handover_entry (handover_id, category_id, sort_order) VALUES (?, ?, ?)`,
-          [handoverId, categoryId, index * 10],
+          `INSERT INTO app_handover_entry (handover_id, category_id, sort_order, customer_name) VALUES (?, ?, ?, ?)`,
+          [handoverId, categoryId, index * 10, customerName],
         );
         const entryId = asNumber(inserted.insertId);
         for (const [fieldId, value] of Object.entries(values)) {

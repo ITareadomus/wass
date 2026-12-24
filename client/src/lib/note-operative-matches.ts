@@ -24,6 +24,7 @@ type Field = {
 };
 
 type Entry = {
+  customerName?: string;
   values?: Record<string, string>;
   materials?: Array<{ fieldId: number; name: string; quantity: number }>;
 };
@@ -155,7 +156,12 @@ export function noteOperativeHits(doc: NoteOperativeDoc | null | undefined, logi
     for (const entry of category.entries ?? []) {
       const read = entryView(category, entry);
       if (!read.code || codeKey(read.code) !== wanted) continue;
-      entries.push(read.view);
+      const customer = String(entry.customerName ?? "").trim();
+      entries.push(
+        customer
+          ? { ...read.view, reasons: [{ label: "Cliente", text: customer }, ...read.view.reasons] }
+          : read.view,
+      );
     }
     if (entries.length) hits.push({ categoryId: category.id ?? 0, category: category.name, dayOnly: category.dayOnly === true, entries });
   }

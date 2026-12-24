@@ -60,6 +60,7 @@ interface Cleaner {
   active: boolean;
   ranking: number;
   counter_hours: number;
+  monthly_hours?: number;
   counter_days: number;
   available: boolean;
   contract_type: string;
@@ -83,6 +84,13 @@ interface TaskStats {
   straordinarie: number;
   officeInternal: number;
   logistics: number;
+}
+
+function formatRosterHours(hours: unknown): string {
+  if (typeof hours === "string" && hours.includes(":")) {
+    return "0.00";
+  }
+  return Number(hours || 0).toFixed(2);
 }
 
 const getDefaultConvocazioniStatsPanel = () =>
@@ -1704,14 +1712,9 @@ export default function Convocazioni() {
                         </div>
                       </div>
                       <div className="text-xs text-foreground/80">
-                        <span className="font-semibold">Ore questa settimana:</span> {(() => {
-                          const hours = cleaner.counter_hours;
-                          // Handle if counter_hours is accidentally a time string like "10:00"
-                          if (typeof hours === 'string' && (hours as string).includes(':')) {
-                            return '0.00';
-                          }
-                          return Number(hours || 0).toFixed(2);
-                        })()}h
+                        <span className="font-semibold">Ore questa settimana:</span> {formatRosterHours(cleaner.counter_hours)}h
+                        <span className="mx-2">|</span>
+                        <span className="font-semibold">Ore questo mese:</span> {formatRosterHours(cleaner.monthly_hours)}h
                         <span className="mx-2">|</span>
                         <span className="font-semibold">Giorni consecutivi:</span>{' '}
                         <span className="inline-flex items-center gap-1">

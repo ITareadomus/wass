@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """
 Estrae autisti (route drivers) da ADAM: app_users.user_role_id = 9.
-Ore settimana / giorni consecutivi da app_housekeeping_report (come i cleaners).
+Ore settimana / ore mese / giorni consecutivi da app_housekeeping_report (come i cleaners).
 Salva roster su PostgreSQL via API POST /api/logistics-drivers (tabella lg_drivers).
 
 Uso:
@@ -22,6 +22,16 @@ def _monday_of(d):
     return d - timedelta(days=d.weekday())
 
 
+def _month_start(d):
+    return d.replace(day=1)
+
+
+def _next_month_start(d):
+    if d.month == 12:
+        return d.replace(year=d.year + 1, month=1, day=1)
+    return d.replace(month=d.month + 1, day=1)
+
+
 if len(sys.argv) > 1:
     try:
         selected_date_str = sys.argv[1]
@@ -39,6 +49,8 @@ target_date_str = target_date.strftime("%Y-%m-%d")
 day_before_target = target_date - timedelta(days=1)
 week_start = _monday_of(target_date)
 week_end_excl = week_start + timedelta(days=7)
+month_start = _month_start(target_date)
+month_end_excl = _next_month_start(target_date)
 
 conn = mysql.connector.connect(**db_config)
 cur = conn.cursor(dictionary=True)
@@ -72,6 +84,25 @@ cur.execute(
     (week_start, week_end_excl),
 )
 weekly_hours = {r["user_id"]: float(r["weekly_hours"] or 0.0) for r in cur.fetchall()}
+
+cur.execute(
+    """SELECT user_id,
+           ROUND(SUM(
+               CASE
+                 WHEN duration IS NULL OR duration = '' THEN 0
+                 WHEN INSTR(duration, ':') > 0 THEN
+                      CAST(SUBSTRING_INDEX(duration, ':', 1) AS DECIMAL(10,2))
+                    + CAST(SUBSTRING_INDEX(duration, ':', -1) AS DECIMAL(10,2))/60
+                 ELSE CAST(duration AS DECIMAL(10,2))
+               END
+           ), 2) AS monthly_hours
+    FROM app_housekeeping_report
+    WHERE updated_at >= %s AND updated_at < %s
+    GROUP BY user_id
+""",
+    (month_start, month_end_excl),
+)
+monthly_hours = {r["user_id"]: float(r["monthly_hours"] or 0.0) for r in cur.fetchall()}
 
 start_window = target_date - timedelta(days=60)
 cur.execute(
@@ -174,7 +205,7 @@ try:
         pg_cur.execute(
             """
             SELECT driver_id, name, lastname, role, active, ranking,
-                   counter_hours, counter_days, available, contract_type,
+                   counter_hours, monthly_hours, counter_days, available, contract_type,
                    preferred_customers, telegram_id, start_time
             FROM lg_drivers
             WHERE work_date = %s
@@ -191,6 +222,7 @@ try:
                 "active": row["active"],
                 "ranking": row["ranking"],
                 "counter_hours": float(row["counter_hours"]) if row["counter_hours"] else 0.0,
+                "monthly_hours": float(row["monthly_hours"]) if row.get("monthly_hours") else 0.0,
                 "counter_days": int(row["counter_days"]) if row["counter_days"] else 0,
                 "available": row["available"],
                 "contract_type": row["contract_type"],
@@ -218,6 +250,7 @@ for u in users:
         start_time = adam_tw if adam_tw else None
 
     counter_hours = weekly_hours.get(cid, 0.0)
+    monthly_hours_value = monthly_hours.get(cid, 0.0)
     if target_date > today:
         if cid in worked_dates and day_before_target in worked_dates[cid]:
             counter_days = int(streak_ending_at(cid, day_before_target))
@@ -240,6 +273,7 @@ for u in users:
             "active": bool(u.get("active")),
             "ranking": 0,
             "counter_hours": counter_hours,
+            "monthly_hours": monthly_hours_value,
             "counter_days": counter_days,
             "available": bool(available),
             "contract_type": contract_map.get(u.get("contract_type_id"), u.get("contract_type_id")),
@@ -261,6 +295,7 @@ for did, row in existing_pg.items():
     if did not in adam_ids:
         cid = did
         counter_hours = weekly_hours.get(cid, float(row.get("counter_hours") or 0))
+        monthly_hours_value = monthly_hours.get(cid, float(row.get("monthly_hours") or 0))
         if target_date > today:
             if cid in worked_dates and day_before_target in worked_dates[cid]:
                 counter_days = int(streak_ending_at(cid, day_before_target))
@@ -273,7 +308,7 @@ for did, row in existing_pg.items():
                 if candidates:
                     last_reported = max(candidates)
             counter_days = int(streak_ending_at(cid, last_reported)) if last_reported is not None else 0
-        row = {**row, "counter_hours": counter_hours, "counter_days": counter_days}
+        row = {**row, "counter_hours": counter_hours, "monthly_hours": monthly_hours_value, "counter_days": counter_days}
         drivers_data.append(row)
         preserved += 1
         print(f"✅ Preservato driver {did} ({row.get('name', '?')}) da PostgreSQL (non in ADAM)")

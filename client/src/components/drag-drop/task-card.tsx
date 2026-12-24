@@ -676,6 +676,22 @@ function triadeMismatchMessage(
   return `Livello triade non corrispondente: appartamento ${triadeLevelLabel(levels, taskWeight)}, cleaner ${triadeLevelLabel(levels, cleanerWeight)}.`;
 }
 
+function formatDialogRelativeDate(iso: string, referenceYmd: string): { label: string; written: string } | null {
+  const match = String(iso ?? "").trim().match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (!match) return null;
+  const written = `${match[3]}/${match[2]}/${match[1]}`;
+  const ref = String(referenceYmd ?? "").trim().match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (!ref) return { label: written, written };
+  const dateUtc = Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
+  const refUtc = Date.UTC(Number(ref[1]), Number(ref[2]) - 1, Number(ref[3]));
+  const days = Math.round((refUtc - dateUtc) / 86_400_000);
+  if (days === 0) return { label: "oggi", written };
+  if (days === 1) return { label: "1 giorno fa", written };
+  if (days >= 2 && days <= 6) return { label: `${days} giorni fa`, written };
+  if (days === 7) return { label: "1 settimana fa", written };
+  return { label: written, written };
+}
+
 export default function TaskCard({
   task,
   index,
@@ -1433,6 +1449,7 @@ const valueFieldClass = (editable: boolean, manual: boolean) =>
           date: effectiveWorkDate,
           categoryId,
           entryId: typeof body?.entryId === "number" ? body.entryId : undefined,
+          customerName: typeof body?.customerName === "string" ? body.customerName : "",
           values: body?.values && typeof body.values === "object" ? body.values : {},
         },
       }));
@@ -1494,6 +1511,63 @@ const valueFieldClass = (editable: boolean, manual: boolean) =>
     (task as any).structure_id ??
     (task as any).structureId ??
     "";
+  const dialogLastWorkedCleanerId = (() => {
+    if (operationsScope === "logistics") {
+      const logisticsCleanerId = Number(logisticsHousekeepingCleanerId);
+      return Number.isFinite(logisticsCleanerId) && logisticsCleanerId > 0 ? logisticsCleanerId : null;
+    }
+    const fromProp = Number(cleanerId);
+    if (Number.isFinite(fromProp) && fromProp > 0) return fromProp;
+    const fromTask = Number(
+      (displayTask as any).cleaner_id ??
+        (displayTask as any).cleanerId ??
+        (task as any).cleaner_id ??
+        (task as any).cleanerId,
+    );
+    return Number.isFinite(fromTask) && fromTask > 0 ? fromTask : null;
+  })();
+  const lastInterventionQuery = useQuery<{ lastIntervention: string | null; lastWorkedDate: string | null }>({
+    queryKey: [
+      "/api/structure-last-intervention",
+      String(dialogLogisticCodeRaw ?? ""),
+      String(dialogStructureIdRaw ?? ""),
+      Number.isFinite(dialogTaskId) ? dialogTaskId : "",
+      effectiveWorkDate,
+      dialogLastWorkedCleanerId ?? "",
+    ],
+    enabled:
+      isModalOpen &&
+      Boolean(String(dialogLogisticCodeRaw ?? "").trim() || String(dialogStructureIdRaw ?? "").trim()),
+    staleTime: 60_000,
+    queryFn: async () => {
+      const params = new URLSearchParams();
+      const logisticCode = String(dialogLogisticCodeRaw ?? "").trim();
+      const structureId = String(dialogStructureIdRaw ?? "").trim();
+      if (logisticCode) params.set("logisticCode", logisticCode);
+      if (structureId) params.set("structureId", structureId);
+      if (Number.isFinite(dialogTaskId) && dialogTaskId > 0) params.set("excludeTaskId", String(dialogTaskId));
+      if (effectiveWorkDate) params.set("beforeDate", effectiveWorkDate);
+      if (dialogLastWorkedCleanerId != null) params.set("cleanerId", String(dialogLastWorkedCleanerId));
+      const response = await fetch(`/api/structure-last-intervention?${params.toString()}`);
+      if (!response.ok) throw new Error("ultimo intervento");
+      return response.json();
+    },
+  });
+  const lastInterventionDisplay = (() => {
+    if (lastInterventionQuery.isLoading) return { label: "…", written: "" };
+    return formatDialogRelativeDate(String(lastInterventionQuery.data?.lastIntervention ?? ""), effectiveWorkDate) ?? {
+      label: "—",
+      written: "",
+    };
+  })();
+  const lastWorkedDisplay = (() => {
+    if (dialogLastWorkedCleanerId == null) return { label: "—", written: "" };
+    if (lastInterventionQuery.isLoading) return { label: "…", written: "" };
+    return formatDialogRelativeDate(String(lastInterventionQuery.data?.lastWorkedDate ?? ""), effectiveWorkDate) ?? {
+      label: "—",
+      written: "",
+    };
+  })();
 
   const displayTaskLocked = isTaskLocked(displayTask);
   const displayTaskLockedReason = String(
@@ -3584,6 +3658,43 @@ const valueFieldClass = (editable: boolean, manual: boolean) =>
                     <TaskTriadMark triade={dialogTriade?.customerTriade} size="md" />
                   ) : null}
                 </div>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3 items-start">
+              <div>
+                <p className="text-sm font-semibold text-muted-foreground">Ultimo intervento</p>
+                <Input
+                  value={lastInterventionDisplay.label}
+                  readOnly
+                  className={copyableInputClass}
+                  tabIndex={-1}
+                  title={lastInterventionDisplay.written ? `Clicca per copiare · ${lastInterventionDisplay.written}` : "Clicca per copiare"}
+                  onFocus={(e) => e.currentTarget.blur()}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    if (lastInterventionDisplay.label !== "…" && lastInterventionDisplay.label !== "—") {
+                      void copyDialogValue(lastInterventionDisplay.written || lastInterventionDisplay.label);
+                    }
+                  }}
+                />
+              </div>
+              <div>
+                <p className="text-sm font-semibold text-muted-foreground">Ultimo giorno lavorato</p>
+                <Input
+                  value={lastWorkedDisplay.label}
+                  readOnly
+                  className={copyableInputClass}
+                  tabIndex={-1}
+                  title={lastWorkedDisplay.written ? `Clicca per copiare · ${lastWorkedDisplay.written}` : "Clicca per copiare"}
+                  onFocus={(e) => e.currentTarget.blur()}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    if (lastWorkedDisplay.label !== "…" && lastWorkedDisplay.label !== "—") {
+                      void copyDialogValue(lastWorkedDisplay.written || lastWorkedDisplay.label);
+                    }
+                  }}
+                />
               </div>
             </div>
 

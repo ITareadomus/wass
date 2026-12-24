@@ -28,6 +28,7 @@ async function createCleanersTables() {
         active BOOLEAN DEFAULT true,
         ranking INTEGER DEFAULT 0,
         counter_hours DECIMAL(6,2) DEFAULT 0,
+        monthly_hours DECIMAL(8,2) DEFAULT 0,
         counter_days INTEGER DEFAULT 0,
         available BOOLEAN DEFAULT true,
         contract_type VARCHAR(50),

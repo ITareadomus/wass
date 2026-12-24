@@ -2910,6 +2910,131 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
+  // Ultimo intervento completato su un codice ADAM, prima della data di lavoro.
+  app.get("/api/structure-last-intervention", async (req, res) => {
+    let connection: mysql.Connection | null = null;
+    try {
+      const logisticCode = String(req.query.logisticCode ?? "").trim();
+      const structureId = Number(req.query.structureId);
+      const excludeTaskId = Number(req.query.excludeTaskId);
+      const cleanerId = Number(req.query.cleanerId);
+      const beforeDate = String(req.query.beforeDate ?? "").trim();
+      if (!logisticCode && !Number.isFinite(structureId)) {
+        return res.status(400).json({ error: "logisticCode or structureId required" });
+      }
+      if (beforeDate && !/^\d{4}-\d{2}-\d{2}$/.test(beforeDate)) {
+        return res.status(400).json({ error: "beforeDate must be YYYY-MM-DD" });
+      }
+
+      connection = await mysql.createConnection({
+        host: databaseConfig.mysql.host,
+        port: databaseConfig.mysql.port,
+        user: databaseConfig.mysql.user,
+        password: databaseConfig.mysql.password,
+        database: databaseConfig.mysql.database,
+      });
+
+      const params: Array<string | number> = [];
+      const filters = [
+        "h.cleaned = 1",
+        "h.checkout IS NOT NULL",
+        "h.deleted_at IS NULL",
+        "h.deleted_at_client IS NULL",
+      ];
+      if (logisticCode) {
+        filters.push("s.logistic_code = ?");
+        params.push(logisticCode);
+      } else {
+        filters.push("h.structure_id = ?");
+        params.push(structureId);
+      }
+      if (beforeDate) {
+        filters.push("h.checkout < ?");
+        params.push(beforeDate);
+      }
+      if (Number.isFinite(excludeTaskId) && excludeTaskId > 0) {
+        filters.push("h.id <> ?");
+        params.push(excludeTaskId);
+      }
+
+      const [rows]: any = await connection.execute(
+        `SELECT DATE_FORMAT(MAX(h.checkout), '%Y-%m-%d') AS last_intervention
+         FROM app_housekeeping h
+         INNER JOIN app_structures s ON s.id = h.structure_id
+         WHERE ${filters.join(" AND ")}`,
+        params,
+      );
+      const raw = Array.isArray(rows) ? rows[0]?.last_intervention : null;
+      const lastIntervention = raw != null && String(raw).trim() ? String(raw).trim() : null;
+
+      let lastWorkedDate: string | null = null;
+      if (Number.isFinite(cleanerId) && cleanerId > 0) {
+        const lastWorkedCandidates: string[] = [];
+        const pushDay = (value: unknown) => {
+          if (value == null) return;
+          const text = String(value).trim();
+          const match = text.match(/^(\d{4}-\d{2}-\d{2})/);
+          if (match) lastWorkedCandidates.push(match[1]);
+        };
+        const [titularRows]: any = await connection.execute(
+          `SELECT DATE_FORMAT(MAX(checkout), '%Y-%m-%d') AS last_worked
+           FROM app_housekeeping
+           WHERE cleaned = 1
+             AND cleaned_by_us = ?
+             AND checkout IS NOT NULL`,
+          [cleanerId],
+        );
+        pushDay(Array.isArray(titularRows) ? titularRows[0]?.last_worked : null);
+        try {
+          const [collabRows]: any = await connection.execute(
+            `SELECT DATE_FORMAT(MAX(h.checkout), '%Y-%m-%d') AS last_worked
+             FROM app_housekeeping_collaborations c
+             INNER JOIN app_housekeeping h ON h.id = c.housekeeping_id
+             WHERE c.user_id = ?
+               AND h.cleaned = 1
+               AND h.checkout IS NOT NULL
+               AND h.deleted_at IS NULL
+               AND h.deleted_at_client IS NULL
+               AND (c.deleted_at IS NULL OR c.deleted_at = 0)`,
+            [cleanerId],
+          );
+          pushDay(Array.isArray(collabRows) ? collabRows[0]?.last_worked : null);
+        } catch (collabErr: any) {
+          console.warn("⚠️ last worked collaborations:", collabErr?.message || collabErr);
+        }
+        try {
+          const [reportRows]: any = await connection.execute(
+            `SELECT DATE_FORMAT(MAX(DATE(COALESCE(c.updated_at, r.updated_at))), '%Y-%m-%d') AS last_worked
+             FROM app_housekeeping_report_collaboration c
+             INNER JOIN app_housekeeping_report r ON r.id = c.housekeeping_report_id
+             WHERE c.user_id = ?
+               AND (r.deleted IS NULL OR r.deleted = 0)`,
+            [cleanerId],
+          );
+          pushDay(Array.isArray(reportRows) ? reportRows[0]?.last_worked : null);
+        } catch (reportErr: any) {
+          console.warn("⚠️ last worked report collaboration:", reportErr?.message || reportErr);
+        }
+        lastWorkedDate = lastWorkedCandidates.sort().at(-1) ?? null;
+      }
+
+      res.json({ lastIntervention, lastWorkedDate });
+    } catch (error: any) {
+      console.error("Errore GET /api/structure-last-intervention:", error);
+      res.status(500).json({
+        error: error?.message || "Impossibile leggere l'ultimo intervento",
+      });
+    } finally {
+      if (connection) {
+        try {
+          await connection.end();
+        } catch {
+          /* ignore */
+        }
+      }
+    }
+  });
+
   const handoverError = (error: any, fallback: string) => {
     const status = Number(error?.status) || 500;
     if (status >= 500) console.error(fallback, error);

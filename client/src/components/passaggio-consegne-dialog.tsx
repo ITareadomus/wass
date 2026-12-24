@@ -80,6 +80,7 @@ type HandoverField = {
 type HandoverEntry = {
   id?: number;
   key: string;
+  customerName: string;
   values: Record<string, string>;
   materials: MaterialLine[];
 };
@@ -1948,12 +1949,12 @@ function readEntry(category: HandoverCategory, entry: HandoverEntry, packages: M
   };
 }
 
-function entryHasContent(bits: ReturnType<typeof readEntry>): boolean {
-  return Boolean(bits.choice || bits.code || bits.street || bits.time || bits.billing || bits.reasons.length || bits.notes.length || bits.materials.length);
+function entryHasContent(bits: ReturnType<typeof readEntry>, customerName = ""): boolean {
+  return Boolean(customerName.trim() || bits.choice || bits.code || bits.street || bits.time || bits.billing || bits.reasons.length || bits.notes.length || bits.materials.length);
 }
 
 function classicHandoverIsEmpty(doc: HandoverDoc): boolean {
-  return !doc.categories.some((category) => category.entries.some((entry) => entryHasContent(readEntry(category, entry))));
+  return !doc.categories.some((category) => category.entries.some((entry) => entryHasContent(readEntry(category, entry), entry.customerName)));
 }
 
 function suspendedHandoverIsEmpty(doc: HandoverDoc): boolean {
@@ -2763,64 +2764,99 @@ function OperativeSuspendedSection({
         </span>
       </button>
       {open ? (
-        <ul>
-          {visible.map((note) => {
-            const closed = openKey !== note.key;
-            const title = note.title.trim();
-            const customer = note.customerName.trim();
-            const address = note.addressClient.trim();
-            const text = noteRichTextIsEmpty(note.notes) ? "" : note.notes;
-            return (
-              <li
-                key={note.id ?? note.key}
-                className={cn(
-                  "border-b border-border/50 last:border-b-0",
-                  closed ? "px-2.5 py-1.5" : "px-3 py-2",
-                  suspendedRowTone(note, false),
-                )}
-              >
-                <div className={cn("flex items-center", closed ? "gap-1.5" : "gap-2")}>
-                  <button
-                    type="button"
-                    aria-expanded={!closed}
-                    aria-label={closed ? "Apri nota sospesa" : "Chiudi nota sospesa"}
-                    onClick={() => setOpenKey((current) => (current === note.key ? null : note.key))}
-                    className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
-                  >
-                    <ChevronDown className={cn("shrink-0 text-muted-foreground transition-transform", closed ? "h-3.5 w-3.5 -rotate-90" : "h-4 w-4")} />
-                    {note.priority !== "base" ? <PriorityMark priority={note.priority} /> : null}
-                    {note.adamCode.trim() ? <AdamCodeChip code={note.adamCode} /> : null}
-                    {customer ? <CustomerChip name={customer} /> : null}
-                    {address ? <span className="min-w-0 truncate text-xs leading-4 text-foreground/80">{address}</span> : null}
-                    {title ? <span className="min-w-0 truncate text-xs font-semibold leading-4 tracking-wide">{title}</span> : null}
-                    <span
-                      className="ml-auto shrink-0 text-[10px] tabular-nums text-muted-foreground"
-                      title={`Data richiesta: ${formatNoteDate(note.requestedDate)}`}
+        <div className="overflow-x-auto">
+          <table className="w-full table-fixed border-collapse text-left text-sm">
+            <thead className="bg-muted/60 text-xs font-semibold text-muted-foreground">
+              <tr>
+                <th className="w-8 px-1 py-2" />
+                <th className="w-[18%] px-2 py-2">Cliente</th>
+                <th className="w-[22%] px-2 py-2">Titolo</th>
+                <th className="w-24 px-2 py-2">Codice ADAM</th>
+                <th className="px-2 py-2">Indirizzo</th>
+                <th className="w-20 px-2 py-2">Richiesta</th>
+                <th className="w-[4.5rem] px-1 py-2">Fatto</th>
+              </tr>
+            </thead>
+            <tbody>
+              {visible.map((note) => {
+                const closed = openKey !== note.key;
+                const title = note.title.trim();
+                return (
+                  <Fragment key={note.id ?? note.key}>
+                    <tr
+                      className={cn("cursor-pointer border-t border-border align-middle", suspendedRowTone(note, false))}
+                      onClick={() => setOpenKey((current) => (current === note.key ? null : note.key))}
                     >
-                      {formatShortNoteDate(note.requestedDate)}
-                    </span>
-                  </button>
-                  <SuspendedDoneCheck
-                    done={note.done}
-                    large={!closed}
-                    disabled={!onDone}
-                    onToggle={() => {
-                      if (!note.done && note.pinned) {
-                        setPinNote(note);
-                        setPinOpen(true);
-                        return;
-                      }
-                      onDone?.(note.key, !note.done);
-                    }}
-                  />
-                </div>
-                {!closed && text ? (
-                  <NoteRichTextView value={text} className="mt-1.5 pl-6 text-sm leading-5 text-foreground" />
-                ) : null}
-              </li>
-            );
-          })}
-        </ul>
+                      <td className="px-1 py-1.5">
+                        <button
+                          type="button"
+                          aria-expanded={!closed}
+                          aria-label={closed ? "Apri nota sospesa" : "Chiudi nota sospesa"}
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            setOpenKey((current) => (current === note.key ? null : note.key));
+                          }}
+                          className="inline-flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground hover:bg-muted"
+                        >
+                          <ChevronDown className={cn("h-3.5 w-3.5 transition-transform", closed && "-rotate-90")} />
+                        </button>
+                      </td>
+                      <td className="px-2 py-1.5 align-top">
+                        <span className="inline-flex max-w-full items-center gap-1">
+                          {note.pinned ? (
+                            <span className="inline-flex shrink-0 items-center" aria-label="Nota fissata" title="Nota fissata">
+                              <Pin className="h-3.5 w-3.5 text-custom-blue" />
+                            </span>
+                          ) : null}
+                          {note.priority !== "base" ? <PriorityMark priority={note.priority} /> : null}
+                          <CustomerChip name={note.customerName} />
+                        </span>
+                      </td>
+                      <td className="px-2 py-1.5">
+                        <span className="block min-w-0 truncate font-semibold tracking-wide" title={title || undefined}>
+                          {title}
+                        </span>
+                      </td>
+                      <td className="px-2 py-1.5">
+                        <AdamCodeChip code={note.adamCode} />
+                      </td>
+                      <td className="whitespace-normal break-words px-2 py-1.5 align-top">{note.addressClient.trim() || "—"}</td>
+                      <td className="whitespace-nowrap px-2 py-1.5" title={`Data richiesta: ${formatNoteDate(note.requestedDate)}`}>
+                        {formatShortNoteDate(note.requestedDate)}
+                      </td>
+                      <td className="px-2 py-1.5" onClick={(event) => event.stopPropagation()}>
+                        <SuspendedDoneCheck
+                          done={note.done}
+                          large={false}
+                          disabled={!onDone}
+                          onToggle={() => {
+                            if (!note.done && note.pinned) {
+                              setPinNote(note);
+                              setPinOpen(true);
+                              return;
+                            }
+                            onDone?.(note.key, !note.done);
+                          }}
+                        />
+                      </td>
+                    </tr>
+                    {!closed ? (
+                      <tr className={cn(suspendedRowTone(note, false) || "bg-muted/30")}>
+                        <td colSpan={7} className="px-3 py-2">
+                          {!noteRichTextIsEmpty(note.notes) ? (
+                            <NoteRichTextView value={note.notes} className="text-sm leading-5 text-foreground" />
+                          ) : (
+                            <p className="text-sm text-muted-foreground">Nessun testo.</p>
+                          )}
+                        </td>
+                      </tr>
+                    ) : null}
+                  </Fragment>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
       ) : null}
       <AlertDialog open={pinOpen} onOpenChange={setPinOpen}>
         <AlertDialogContent data-viewer-allow="">
@@ -2847,14 +2883,59 @@ function OperativeSuspendedSection({
   );
 }
 
-function ReadSheet({
-  doc,
-  daySuspendedNotes,
-  onSuspendedDone,
+function operativeEntryMatchesSearch(
+  category: HandoverCategory,
+  entry: HandoverEntry,
+  packages: MaterialPackage[],
+  search: string,
+): boolean {
+  const query = search.trim().toLocaleLowerCase("it");
+  if (!query) return true;
+  const bits = readEntry(category, entry, packages);
+  const blob = [
+    category.name,
+    entry.customerName,
+    bits.code,
+    bits.street,
+    bits.choice,
+    bits.time,
+    bits.billing,
+    ...bits.reasons.map((reason) => `${reason.label} ${reason.text}`),
+    ...bits.notes,
+    ...bits.materials.map((item) => item.label),
+  ]
+    .filter(Boolean)
+    .join(" ")
+    .toLocaleLowerCase("it");
+  return blob.includes(query);
+}
+
+function OperativeCategoryTable({
+  category,
+  entries,
+  packages,
+  catalog,
+  editing = false,
+  actions,
+  onEntry,
+  onRemove,
+  onRemoveCatalog,
+  onCreatePackage,
+  onUpdatePackage,
+  onRemovePackage,
 }: {
-  doc: HandoverDoc;
-  daySuspendedNotes?: HandoverSuspendedNote[];
-  onSuspendedDone?: (key: string, done: boolean) => void;
+  category: HandoverCategory;
+  entries: HandoverEntry[];
+  packages: MaterialPackage[];
+  catalog?: CatalogMaterial[];
+  editing?: boolean;
+  actions?: ReactNode;
+  onEntry?: (entryKey: string, next: HandoverEntry) => void;
+  onRemove?: (entryKey: string) => void;
+  onRemoveCatalog?: (materialId: number) => void;
+  onCreatePackage?: (name: string, items: { materialId: number; quantity: number }[]) => Promise<void>;
+  onUpdatePackage?: (packageId: number, name: string, items: { materialId: number; quantity: number }[]) => Promise<void>;
+  onRemovePackage?: (packageId: number) => void;
 }) {
   const structures = useContext(ActiveStructuresContext);
   const premiumByCode = useMemo(() => {
@@ -2864,7 +2945,366 @@ function ReadSheet({
     }
     return map;
   }, [structures]);
-  const sections = withNotesLast(
+  const tone = noteCategoryTone(category.id, category.dayOnly);
+  const hasCode = category.fields.some((field) => field.kind === "adam_code");
+  const hasStreet = category.fields.some((field) => field.kind === "street");
+  const hasChoice = category.fields.some((field) => field.kind === "choice");
+  const hasTime = category.fields.some((field) => field.kind === "time");
+  const reasonField = category.fields.find((field) => field.kind === "text");
+  const hasMaterials = category.fields.some((field) => field.kind === "materials");
+  const hasBilling = category.fields.some((field) => field.kind === "yes_no");
+  const notesOnly = !hasCode && !hasStreet && !hasChoice && !hasTime && !reasonField && !hasMaterials && !hasBilling;
+  const columnCount =
+    2 +
+    (hasCode ? 1 : 0) +
+    (hasStreet ? 1 : 0) +
+    (hasChoice ? 1 : 0) +
+    (hasTime ? 1 : 0) +
+    (reasonField ? 1 : 0) +
+    (hasMaterials ? 1 : 0) +
+    (hasBilling ? 1 : 0) +
+    (notesOnly ? 1 : 0);
+  const [openKey, setOpenKey] = useState<string | null>(null);
+  const knownKeys = useRef<Set<string> | null>(null);
+  useEffect(() => {
+    const keys = new Set(entries.map((entry) => entry.key));
+    if (editing && knownKeys.current) {
+      const added = entries.find((entry) => !knownKeys.current?.has(entry.key));
+      if (added) setOpenKey(added.key);
+    }
+    knownKeys.current = keys;
+  }, [editing, entries]);
+  const straordinaria = category.name.toLocaleLowerCase("it").includes("straordinar");
+
+  const setValue = (entry: HandoverEntry, fieldId: number, value: string) => {
+    onEntry?.(entry.key, { ...entry, values: { ...entry.values, [String(fieldId)]: value } });
+  };
+
+  return (
+    <section
+      id={`handover-cat-${category.id}`}
+      className={cn("scroll-mt-14 overflow-hidden rounded-xl border bg-card shadow-sm", tone.border)}
+    >
+      <header className={cn("flex items-center justify-between gap-3 border-b px-3 py-1.5", tone.header, tone.border)}>
+        <h3 className={cn("text-sm font-semibold", tone.title)}>{category.name}</h3>
+        <span className="rounded-full bg-background px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground ring-1 ring-border/80">
+          {entries.length}
+        </span>
+      </header>
+      {entries.length === 0 ? (
+        <p className="px-3 py-4 text-sm text-muted-foreground">
+          {editing ? "Nessuna voce in questa categoria." : "Nessuna nota per questa data."}
+        </p>
+      ) : (
+        <div className="overflow-x-auto">
+          <table className="w-full table-fixed border-collapse text-left text-sm">
+            <thead className="bg-muted/60 text-xs font-semibold text-muted-foreground">
+              <tr>
+                <th className="w-8 px-1 py-2" />
+                <th className="w-[18%] px-2 py-2">Cliente</th>
+                {hasCode ? <th className="w-24 px-2 py-2">Codice ADAM</th> : null}
+                {hasStreet ? <th className="px-2 py-2">Via</th> : null}
+                {hasChoice ? <th className="w-28 px-2 py-2">Tipo</th> : null}
+                {hasTime ? <th className="w-20 px-2 py-2">Orario</th> : null}
+                {reasonField ? <th className="px-2 py-2">{reasonField.label}</th> : null}
+                {hasMaterials ? <th className="px-2 py-2">Materiale</th> : null}
+                {hasBilling ? <th className="w-28 px-2 py-2">Fatturabile</th> : null}
+                {notesOnly ? <th className="px-2 py-2">Note</th> : null}
+              </tr>
+            </thead>
+            <tbody>
+              {entries.map((entry) => {
+                const bits = readEntry(category, entry, packages);
+                const closed = openKey !== entry.key;
+                const clock = bits.time ? bits.time.replace(/^0(\d:)/, "$1") : null;
+                const premium = bits.code ? premiumByCode.has(bits.code.trim().toLowerCase()) : false;
+                const codeField = category.fields.find((field) => field.kind === "adam_code");
+                const streetField = category.fields.find((field) => field.kind === "street");
+                const choiceField = category.fields.find((field) => field.kind === "choice");
+                const timeField = category.fields.find((field) => field.kind === "time");
+                const billingField = category.fields.find((field) => field.kind === "yes_no");
+                const notesField = category.fields.find((field) => field.kind === "long_text");
+                const materialsField = category.fields.find((field) => field.kind === "materials");
+                const choiceVisible = choiceField ? isFieldVisible(choiceField, entry, category.fields) : false;
+                const timeVisible = timeField ? isFieldVisible(timeField, entry, category.fields) : false;
+                const billingVisible = billingField ? isFieldVisible(billingField, entry, category.fields) : false;
+                const materialsVisible = materialsField ? isFieldVisible(materialsField, entry, category.fields) : false;
+                return (
+                  <Fragment key={entry.id ?? entry.key}>
+                    <tr
+                      className="cursor-pointer border-t border-border align-middle hover:bg-muted/40"
+                      onClick={() => setOpenKey((current) => (editing ? entry.key : current === entry.key ? null : entry.key))}
+                    >
+                      <td className="px-1 py-1.5">
+                        <button
+                          type="button"
+                          aria-expanded={!closed}
+                          aria-label={closed ? "Apri voce" : "Chiudi voce"}
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            setOpenKey((current) => (current === entry.key ? null : entry.key));
+                          }}
+                          className="inline-flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground hover:bg-muted"
+                        >
+                          {editing ? <Pencil className="h-3.5 w-3.5" /> : <ChevronDown className={cn("h-3.5 w-3.5 transition-transform", closed && "-rotate-90")} />}
+                        </button>
+                      </td>
+                      <td className="px-2 py-1.5 align-top" onClick={(event) => editing && event.stopPropagation()}>
+                        {editing ? (
+                          <CustomerNameField
+                            value={entry.customerName}
+                            onChange={(customerName) => onEntry?.(entry.key, { ...entry, customerName })}
+                          />
+                        ) : (
+                          <CustomerChip name={entry.customerName} />
+                        )}
+                      </td>
+                      {hasCode ? (
+                        <td className="px-2 py-1.5" onClick={(event) => editing && event.stopPropagation()}>
+                          {editing && codeField ? (
+                            <AdamCodeField
+                              value={entry.values[String(codeField.id)] ?? ""}
+                              onCodice={(codice, via, customerName) => {
+                                const values = { ...entry.values, [String(codeField.id)]: codice };
+                                if (via && streetField) values[String(streetField.id)] = via;
+                                onEntry?.(entry.key, {
+                                  ...entry,
+                                  values,
+                                  customerName: customerName ?? entry.customerName,
+                                });
+                              }}
+                            />
+                          ) : bits.code ? (
+                            <span
+                              className={cn(
+                                "inline-flex items-center rounded-lg border px-2 py-0.5 font-mono text-sm font-bold tracking-wide",
+                                straordinaria
+                                  ? "border-red-500 bg-red-500/20 text-red-700 dark:text-red-300"
+                                  : premium
+                                    ? "border-yellow-600 bg-yellow-500/30 text-yellow-800 dark:border-yellow-400 dark:bg-yellow-500/40 dark:text-yellow-200"
+                                    : "border-green-600 bg-green-500/30 text-green-800 dark:border-green-400 dark:bg-green-500/40 dark:text-green-200",
+                              )}
+                            >
+                              {bits.code}
+                            </span>
+                          ) : (
+                            "—"
+                          )}
+                        </td>
+                      ) : null}
+                      {hasStreet ? (
+                        <td className="whitespace-normal break-words px-2 py-1.5 align-top" onClick={(event) => editing && event.stopPropagation()}>
+                          {editing && streetField ? (
+                            <Input
+                              className={cn(fieldClass, "h-8 px-2")}
+                              value={entry.values[String(streetField.id)] ?? ""}
+                              onChange={(event) => setValue(entry, streetField.id, event.target.value)}
+                            />
+                          ) : (
+                            bits.street || "—"
+                          )}
+                        </td>
+                      ) : null}
+                      {hasChoice ? (
+                        <td className="px-2 py-1.5" onClick={(event) => editing && event.stopPropagation()}>
+                          {editing && choiceField && choiceVisible ? (
+                            <select
+                              className={cn(fieldClass, "h-8 w-full rounded-md border px-1 text-foreground")}
+                              value={entry.values[String(choiceField.id)] ?? ""}
+                              onChange={(event) => setValue(entry, choiceField.id, event.target.value)}
+                            >
+                              <option value="">—</option>
+                              {choiceField.options.map((option) => (
+                                <option key={option.id} value={String(option.id)}>
+                                  {option.label}
+                                </option>
+                              ))}
+                            </select>
+                          ) : bits.choice ? (
+                            <span className={cn("inline-flex items-center rounded border px-2 py-0.5 text-xs font-medium uppercase", noteChoiceChipClass(bits.choice))}>
+                              {bits.choice}
+                            </span>
+                          ) : (
+                            "—"
+                          )}
+                        </td>
+                      ) : null}
+                      {hasTime ? (
+                        <td className="whitespace-nowrap px-2 py-1.5" onClick={(event) => editing && event.stopPropagation()}>
+                          {editing && timeField && timeVisible ? (
+                            <Input
+                              type="time"
+                              className={cn(fieldClass, "h-8 px-1")}
+                              value={entry.values[String(timeField.id)] ?? ""}
+                              onChange={(event) => setValue(entry, timeField.id, event.target.value)}
+                            />
+                          ) : clock ? (
+                            <span className={cn("inline-flex items-center rounded border px-2 py-0.5 text-xs font-semibold", noteDeadlineChipClass(bits.choice, tone.chip))}>
+                              {clock}
+                            </span>
+                          ) : (
+                            "—"
+                          )}
+                        </td>
+                      ) : null}
+                      {reasonField ? (
+                        <td className="whitespace-normal break-words px-2 py-1.5 align-top" onClick={(event) => editing && event.stopPropagation()}>
+                          {editing ? (
+                            <Input
+                              className={cn(fieldClass, "h-8 px-2")}
+                              value={entry.values[String(reasonField.id)] ?? ""}
+                              onChange={(event) => setValue(entry, reasonField.id, event.target.value)}
+                            />
+                          ) : (
+                            bits.reasons[0]?.text || "—"
+                          )}
+                        </td>
+                      ) : null}
+                      {hasMaterials ? (
+                        <td className="px-2 py-1.5 align-top">
+                          {bits.materials.length === 0 ? (
+                            "—"
+                          ) : (
+                            <div className="flex flex-wrap gap-1">
+                              {bits.materials.map((item) =>
+                                item.items ? (
+                                  <Popover key={item.key}>
+                                    <PopoverTrigger asChild>
+                                      <button
+                                        type="button"
+                                        className="inline-flex items-center rounded border border-yellow-600 bg-yellow-100 px-2 py-0.5 text-xs font-medium text-yellow-800 hover:bg-yellow-200 dark:border-yellow-400 dark:bg-yellow-950 dark:text-yellow-200 dark:hover:bg-yellow-900"
+                                        onClick={(event) => event.stopPropagation()}
+                                      >
+                                        {item.label}
+                                      </button>
+                                    </PopoverTrigger>
+                                    <PopoverContent align="start" className="z-[80] w-auto max-w-xs p-3 text-left text-sm">
+                                      {item.items.length === 0 ? (
+                                        <p className="text-muted-foreground">Nessun materiale</p>
+                                      ) : (
+                                        <ul className="space-y-1">
+                                          {item.items.map((line) => (
+                                            <li key={line.materialId}>{packageItemLabel(line)}</li>
+                                          ))}
+                                        </ul>
+                                      )}
+                                    </PopoverContent>
+                                  </Popover>
+                                ) : (
+                                  <span
+                                    key={item.key}
+                                    className="inline-flex items-center rounded border border-yellow-600 bg-yellow-100 px-2 py-0.5 text-xs font-medium text-yellow-800 dark:border-yellow-400 dark:bg-yellow-950 dark:text-yellow-200"
+                                  >
+                                    {item.label}
+                                  </span>
+                                ),
+                              )}
+                            </div>
+                          )}
+                        </td>
+                      ) : null}
+                      {hasBilling ? (
+                        <td className="px-2 py-1.5" onClick={(event) => editing && event.stopPropagation()}>
+                          {editing && billingField && billingVisible ? (
+                            <select
+                              className={cn(fieldClass, "h-8 w-full rounded-md border px-1 text-foreground")}
+                              value={entry.values[String(billingField.id)] ?? ""}
+                              onChange={(event) => setValue(entry, billingField.id, event.target.value)}
+                            >
+                              <option value="">—</option>
+                              <option value="1">Sì</option>
+                              <option value="0">No</option>
+                            </select>
+                          ) : bits.billing ? (
+                            <span
+                              className={cn(
+                                "inline-flex items-center rounded border px-2 py-0.5 text-xs font-medium uppercase",
+                                bits.billing === "Sì"
+                                  ? "border-green-600 bg-green-500/30 text-green-800 dark:border-green-400 dark:bg-green-500/40 dark:text-green-200"
+                                  : "border-red-500 bg-red-500/20 text-red-700 dark:text-red-300",
+                              )}
+                            >
+                              {bits.billing === "Sì" ? "Sì" : "No"}
+                            </span>
+                          ) : (
+                            "—"
+                          )}
+                        </td>
+                      ) : null}
+                      {notesOnly ? (
+                        <td className="whitespace-normal break-words px-2 py-1.5">
+                          {bits.notes[0] ? <span className="line-clamp-2">{bits.notes[0]}</span> : "—"}
+                        </td>
+                      ) : null}
+                    </tr>
+                    {!closed ? (
+                      <tr className="bg-muted/30">
+                        <td colSpan={columnCount} className="px-3 py-2">
+                          {editing ? (
+                            <div className="space-y-2" onClick={(event) => event.stopPropagation()}>
+                              {hasMaterials && materialsVisible && materialsField && catalog ? (
+                                <MaterialPicker
+                                  fieldId={materialsField.id}
+                                  catalog={catalog}
+                                  packages={packages}
+                                  selected={entry.materials}
+                                  onChange={(materials) => onEntry?.(entry.key, { ...entry, materials })}
+                                  onRemoveCatalog={onRemoveCatalog}
+                                  onCreatePackage={onCreatePackage}
+                                  onUpdatePackage={onUpdatePackage}
+                                  onRemovePackage={onRemovePackage}
+                                />
+                              ) : null}
+                              {notesField ? (
+                                <Textarea
+                                  value={entry.values[String(notesField.id)] ?? ""}
+                                  placeholder="Note"
+                                  onChange={(event) => setValue(entry, notesField.id, event.target.value)}
+                                  className="min-h-[56px] resize-y border-border/70 text-sm shadow-none"
+                                />
+                              ) : null}
+                              <div className="flex justify-end">
+                                <Button type="button" variant="ghost" size="sm" className="h-8 px-2 text-muted-foreground" onClick={() => onRemove?.(entry.key)}>
+                                  <Trash2 className="mr-1.5 h-3.5 w-3.5" />
+                                  Rimuovi
+                                </Button>
+                              </div>
+                            </div>
+                          ) : bits.notes.length > 0 ? (
+                            bits.notes.map((note) => (
+                              <p key={note} className="whitespace-pre-wrap text-sm leading-5 text-foreground">
+                                {note}
+                              </p>
+                            ))
+                          ) : (
+                            <p className="text-sm text-muted-foreground">Nessun testo.</p>
+                          )}
+                        </td>
+                      </tr>
+                    ) : null}
+                  </Fragment>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+      {editing && actions ? <div className="flex flex-wrap items-center gap-2 border-t border-border/70 px-3 py-2">{actions}</div> : null}
+    </section>
+  );
+}
+
+function ReadSheet({
+  doc,
+  daySuspendedNotes,
+  onSuspendedDone,
+}: {
+  doc: HandoverDoc;
+  daySuspendedNotes?: HandoverSuspendedNote[];
+  onSuspendedDone?: (key: string, done: boolean) => void;
+}) {
+  const [search, setSearch] = useState("");
+  const filledSections = withNotesLast(
     doc.categories.map((category) => ({
       category,
       name: category.name,
@@ -2872,10 +3312,16 @@ function ReadSheet({
         category.name,
         category.entries
           .map((entry) => ({ entry, bits: readEntry(category, entry, doc.packages) }))
-          .filter((item) => entryHasContent(item.bits)),
+          .filter((item) => entryHasContent(item.bits, item.entry.customerName)),
       ),
     })),
   ).filter((section) => section.entries.length > 0);
+  const sections = filledSections
+    .map((section) => ({
+      ...section,
+      entries: section.entries.filter((item) => operativeEntryMatchesSearch(section.category, item.entry, doc.packages, search)),
+    }))
+    .filter((section) => section.entries.length > 0);
 
   const indexRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -2903,7 +3349,7 @@ function ReadSheet({
     return () => window.clearTimeout(timer);
   }, [suspendedVisible.length]);
 
-  if (sections.length === 0 && suspendedVisible.length === 0) {
+  if (filledSections.length === 0 && suspendedVisible.length === 0) {
     return (
       <div className="mt-4 rounded-2xl border border-dashed border-border/80 bg-card px-6 py-14 text-center">
         <p className="text-sm font-medium text-foreground">Nessuna voce per questa data</p>
@@ -2914,6 +3360,15 @@ function ReadSheet({
 
   return (
     <div className="space-y-4">
+      <label className="flex flex-col gap-1 px-0 pt-3 text-xs font-medium text-muted-foreground">
+        Cerca
+        <Input
+          value={search}
+          placeholder="Codice ADAM, via, motivo, note…"
+          className={fieldClass}
+          onChange={(event) => setSearch(event.target.value)}
+        />
+      </label>
       <nav className="sticky top-0 z-10 -mx-5 border-b border-border/70 bg-background/95 px-5 py-2 backdrop-blur">
         <div ref={indexRef} className="scrollbar-hide flex gap-1.5 overflow-x-auto">
           {suspendedVisible.length > 0 ? (
@@ -2944,128 +3399,18 @@ function ReadSheet({
         </div>
       </nav>
       <OperativeSuspendedSection notes={suspendedVisible} onDone={onSuspendedDone} glow={suspendedGlow} />
-      {sections.map(({ category, entries }) => (
-        <section id={`handover-cat-${category.id}`} key={category.id} className={cn("scroll-mt-14 overflow-hidden rounded-2xl border-2 bg-card shadow-sm", noteCategoryTone(category.id, category.dayOnly).border)}>
-          <header className={cn("flex items-center justify-between gap-3 border-b px-4 py-2.5", noteCategoryTone(category.id, category.dayOnly).header, noteCategoryTone(category.id, category.dayOnly).border)}>
-            <h3 className={cn("text-base font-semibold", noteCategoryTone(category.id, category.dayOnly).title)}>{category.name}</h3>
-            <span className="rounded-full bg-background px-2 py-0.5 text-[11px] font-medium text-muted-foreground ring-1 ring-border/80">
-              {entries.length}
-            </span>
-          </header>
-          {entries.length === 0 ? (
-            <p className="px-4 py-5 text-sm text-muted-foreground">Nessuna nota per questa data.</p>
-          ) : (
-          <ul>
-            {entries.map(({ entry, bits }) => {
-              const straordinaria = category.name.toLocaleLowerCase("it").includes("straordinar");
-              const premium = bits.code ? premiumByCode.has(bits.code.trim().toLowerCase()) : false;
-              const clock = bits.time ? bits.time.replace(/^0(\d:)/, "$1") : null;
-              const deadline = clock ? `entro le ${clock}` : null;
-              return (
-              <li key={entry.id ?? entry.key} className="border-b border-border/50 px-4 py-3.5 last:border-b-0">
-                <div className="flex flex-wrap items-center gap-2">
-                  {bits.code ? (
-                    <span
-                      className={cn(
-                        "inline-flex items-center rounded-lg border px-3 py-1 font-mono text-lg font-bold tracking-wide",
-                        straordinaria
-                          ? "border-red-500 bg-red-500/20 text-red-700 dark:text-red-300"
-                          : premium
-                            ? "border-yellow-600 bg-yellow-500/30 text-yellow-800 dark:border-yellow-400 dark:bg-yellow-500/40 dark:text-yellow-200"
-                            : "border-green-600 bg-green-500/30 text-green-800 dark:border-green-400 dark:bg-green-500/40 dark:text-green-200",
-                      )}
-                    >
-                      {bits.code}
-                    </span>
-                  ) : null}
-                  {bits.choice ? (
-                    <span
-                      className={cn(
-                        "inline-flex items-center rounded border px-2 py-0.5 text-xs font-medium uppercase",
-                        noteChoiceChipClass(bits.choice),
-                      )}
-                    >
-                      {bits.choice}
-                    </span>
-                  ) : null}
-                  {deadline ? (
-                    <span
-                      className={cn(
-                        "inline-flex items-center rounded border px-2 py-0.5 text-xs font-semibold",
-                        noteDeadlineChipClass(bits.choice, noteCategoryTone(category.id, category.dayOnly).chip),
-                      )}
-                    >
-                      {deadline}
-                    </span>
-                  ) : null}
-                  {bits.billing ? (
-                    <span
-                      className={cn(
-                        "inline-flex items-center rounded border px-2 py-0.5 text-xs font-medium uppercase",
-                        bits.billing === "Sì"
-                          ? "border-green-600 bg-green-500/30 text-green-800 dark:border-green-400 dark:bg-green-500/40 dark:text-green-200"
-                          : "border-red-500 bg-red-500/20 text-red-700 dark:text-red-300",
-                      )}
-                    >
-                      {bits.billing === "Sì" ? "Da fatturare" : "Da non fatturare"}
-                    </span>
-                  ) : null}
-                </div>
-                {bits.street ? <p className="mt-2 text-sm leading-5 text-foreground/80">{bits.street}</p> : null}
-                {bits.reasons.map((reason) => (
-                  <p key={reason.label} className="mt-2 text-sm leading-5 text-foreground">
-                    <span className="text-muted-foreground">{reason.label}: </span>
-                    {reason.text}
-                  </p>
-                ))}
-                {bits.materials.length > 0 ? (
-                  <div className="mt-2.5 flex flex-wrap gap-1.5">
-                    {bits.materials.map((item) =>
-                      item.items ? (
-                        <Popover key={item.key}>
-                          <PopoverTrigger asChild>
-                            <button
-                              type="button"
-                              className="inline-flex items-center rounded border border-yellow-600 bg-yellow-100 px-2 py-0.5 text-xs font-medium text-yellow-800 hover:bg-yellow-200 dark:border-yellow-400 dark:bg-yellow-950 dark:text-yellow-200 dark:hover:bg-yellow-900"
-                            >
-                              {item.label}
-                            </button>
-                          </PopoverTrigger>
-                          <PopoverContent align="start" className="z-[80] w-auto max-w-xs p-3 text-left text-sm">
-                            {item.items.length === 0 ? (
-                              <p className="text-muted-foreground">Nessun materiale</p>
-                            ) : (
-                              <ul className="space-y-1">
-                                {item.items.map((line) => (
-                                  <li key={line.materialId}>{packageItemLabel(line)}</li>
-                                ))}
-                              </ul>
-                            )}
-                          </PopoverContent>
-                        </Popover>
-                      ) : (
-                        <span
-                          key={item.key}
-                          className="inline-flex items-center rounded border border-yellow-600 bg-yellow-100 px-2 py-0.5 text-xs font-medium text-yellow-800 dark:border-yellow-400 dark:bg-yellow-950 dark:text-yellow-200"
-                        >
-                          {item.label}
-                        </span>
-                      ),
-                    )}
-                  </div>
-                ) : null}
-                {bits.notes.map((note) => (
-                  <p key={note} className="mt-2.5 whitespace-pre-wrap rounded-xl bg-muted/60 px-3 py-2 text-sm leading-5 text-foreground">
-                    {note}
-                  </p>
-                ))}
-              </li>
-              );
-            })}
-          </ul>
-          )}
-        </section>
-      ))}
+      {search.trim() && sections.length === 0 ? (
+        <p className="px-1 py-6 text-center text-sm text-muted-foreground">Nessuna nota con questa ricerca.</p>
+      ) : (
+        sections.map(({ category, entries }) => (
+          <OperativeCategoryTable
+            key={category.id}
+            category={category}
+            entries={entries.map((item) => item.entry)}
+            packages={doc.packages}
+          />
+        ))
+      )}
     </div>
   );
 }
@@ -3101,6 +3446,7 @@ function decorate(raw: HandoverDoc): HandoverDoc {
       entries: (category.entries ?? []).map((entry) => ({
         id: entry.id,
         key: entry.key || (entry.id != null ? `id-${entry.id}` : uid()),
+        customerName: String(entry.customerName ?? ""),
         values: entry.values ?? {},
         materials: (entry.materials ?? []).map((line) => ({ ...line, packageId: line.packageId ?? null })),
       })),
@@ -3256,6 +3602,7 @@ function toPayload(doc: HandoverDoc) {
     categories: doc.categories.map((category) => ({
       id: category.id,
       entries: category.entries.map((entry) => ({
+        customerName: entry.customerName,
         values: Object.fromEntries(
           category.fields
             .filter((field) => field.kind !== "materials" && isFieldVisible(field, entry, category.fields))
@@ -3274,6 +3621,7 @@ function toPayload(doc: HandoverDoc) {
 function blankEntry(preset?: { fieldId: number; optionId: number }): HandoverEntry {
   return {
     key: uid(),
+    customerName: "",
     values: preset ? { [String(preset.fieldId)]: String(preset.optionId) } : {},
     materials: [],
   };
@@ -3509,6 +3857,7 @@ function PassaggioConsegneDialog({
   const [status, setStatus] = useState<"saving" | "saved" | "error" | null>(null);
   const [reloadToken, setReloadToken] = useState(0);
   const [suspendedHistoryOpen, setSuspendedHistoryOpen] = useState(false);
+  const [operativeSearch, setOperativeSearch] = useState("");
   const preferEdit = useRef(false);
   const layout = useNoteOperativeLayout();
   const wideEnough = useNoteOperativeWideEnough();
@@ -3678,6 +4027,7 @@ function PassaggioConsegneDialog({
         date?: string;
         categoryId?: number;
         entryId?: number;
+        customerName?: string;
         values?: Record<string, string>;
       }>).detail;
       if (!detail || detail.date !== keyRef.current) return;
@@ -3711,6 +4061,7 @@ function PassaggioConsegneDialog({
                     {
                       id: detail.entryId,
                       key: detail.entryId != null ? `id-${detail.entryId}` : uid(),
+                      customerName: String(detail.customerName ?? ""),
                       values: detail.values ?? {},
                       materials: [],
                     },
@@ -4089,12 +4440,12 @@ function PassaggioConsegneDialog({
     if (!doc || dateKey(date) !== dateKey(workDate)) return [];
     return matchingDaySuspendedNotes(doc.suspendedNotes ?? [], dayApartmentCodes);
   }, [date, dayApartmentCodes, doc, workDate]);
-  const noticesEmpty = !(doc?.notices ?? []).some(noticeHasContent);
   const customerTones = useMemo(() => assignCustomerTones([
     ...(doc?.suspendedNotes ?? []).map((note) => note.customerName),
     ...(doc?.suspendedHistory ?? []).map((note) => note.customerName),
+    ...(doc?.categories ?? []).flatMap((category) => category.entries.map((entry) => entry.customerName)),
   ]), [doc?.suspendedHistory, doc?.suspendedNotes]);
-  const pageEmpty = sheet === "operative" ? classicEmpty && daySuspendedNotes.length === 0 && noticesEmpty : suspendedEmpty;
+  const pageEmpty = sheet === "operative" ? classicEmpty && daySuspendedNotes.length === 0 : suspendedEmpty;
   const sheetTitle = sheet === "operative" ? "Note Operative" : "Note Sospese";
   const statusLabel = status === "saving" ? "Salvataggio…" : status === "saved" ? "Salvato" : status === "error" ? "Non salvato" : "";
 
@@ -4383,38 +4734,42 @@ function PassaggioConsegneDialog({
                     />
                   </>
                 ) : doc && mode === "read" ? (
-                  <>
-                    <NoticeBoard
-                      notices={doc.notices ?? []}
-                      canEditDirectly={canEditNoticeDirectly}
-                      canChangeColor={canEditNoticeDirectly}
-                      onChange={patchNotice}
-                    />
-                    <ReadSheet
-                      doc={doc}
-                      daySuspendedNotes={daySuspendedNotes}
-                      onSuspendedDone={markSuspendedDone}
-                    />
-                  </>
+                  <ReadSheet
+                    doc={doc}
+                    daySuspendedNotes={daySuspendedNotes}
+                    onSuspendedDone={markSuspendedDone}
+                  />
                 ) : doc ? (
                   <>
-                    <NoticeBoard
-                      notices={doc.notices ?? []}
-                      editing
-                      canChangeColor={canEditNoticeDirectly}
-                      onAdd={addNotice}
-                      onChange={patchNotice}
-                      onRemove={removeNotice}
-                    />
+                    <label className="flex flex-col gap-1 text-xs font-medium text-muted-foreground">
+                      Cerca
+                      <Input
+                        value={operativeSearch}
+                        placeholder="Codice ADAM, via, motivo, note…"
+                        className={fieldClass}
+                        onChange={(event) => setOperativeSearch(event.target.value)}
+                      />
+                    </label>
                     {globals.map((category) => {
                       const choice = category.fields.find((field) => field.kind === "choice" && field.options.length > 0);
+                      const entries = category.entries.filter((entry) => {
+                        if (!entryHasContent(readEntry(category, entry, doc.packages), entry.customerName)) return true;
+                        return operativeEntryMatchesSearch(category, entry, doc.packages, operativeSearch);
+                      });
                       return (
-                        <Section
+                        <OperativeCategoryTable
                           key={category.id}
-                          categoryId={category.id}
-                          title={category.name}
-                          hint=""
-                          count={category.entries.length}
+                          category={category}
+                          entries={entries}
+                          packages={doc.packages}
+                          catalog={doc.materials}
+                          editing
+                          onEntry={(entryKey, next) => patchEntry(category.id, entryKey, () => next)}
+                          onRemove={(entryKey) => removeEntry(category.id, entryKey)}
+                          onRemoveCatalog={removeCatalogMaterial}
+                          onCreatePackage={createPackage}
+                          onUpdatePackage={updatePackage}
+                          onRemovePackage={removePackage}
                           actions={
                             choice ? (
                               choice.options.map((option) => (
@@ -4426,23 +4781,11 @@ function PassaggioConsegneDialog({
                               <AddButton onClick={() => addEntry(category.id)}>Aggiungi</AddButton>
                             )
                           }
-                        >
-                          <CategoryEntries
-                            category={category}
-                            catalog={doc.materials}
-                            packages={doc.packages}
-                            onEntry={(entryKey, next) => patchEntry(category.id, entryKey, () => next)}
-                            onRemove={(entryKey) => removeEntry(category.id, entryKey)}
-                            onRemoveCatalog={removeCatalogMaterial}
-                            onCreatePackage={createPackage}
-                            onUpdatePackage={updatePackage}
-                            onRemovePackage={removePackage}
-                          />
-                        </Section>
+                        />
                       );
                     })}
-                    <section className="overflow-hidden rounded-2xl border border-dashed border-border/80 bg-card shadow-sm">
-                      <div className="flex flex-wrap items-center justify-end gap-3 px-4 py-3">
+                    <section className="overflow-hidden rounded-xl border border-dashed border-border/80 bg-card shadow-sm">
+                      <div className="flex flex-wrap items-center justify-end gap-3 px-3 py-2">
                         <Button
                           type="button"
                           variant="outline"
@@ -4457,62 +4800,65 @@ function PassaggioConsegneDialog({
                       </div>
                       {custom.length === 0 ? null : (
                         <div className="space-y-3 border-t p-3">
-                          {custom.map((category) => (
-                            <div key={category.id} className={cn("overflow-hidden rounded-md border-2", noteCategoryTone(category.id, true).border)}>
-                              <div className={cn("flex items-center gap-2 px-3 py-2", noteCategoryTone(category.id, true).header)}>
-                                <Input
-                                  value={category.name}
-                                  className="h-9 bg-background text-sm font-medium"
-                                  onChange={(event) => renameCategory(category.id, event.target.value)}
-                                />
-                                <Button type="button" variant="ghost" size="icon" aria-label="Elimina categoria" onClick={() => removeCategory(category.id)}>
-                                  <Trash2 className="h-4 w-4" />
-                                </Button>
-                              </div>
-                              {category.entries.length === 0 ? (
-                                <p className="px-3 py-3 text-sm text-muted-foreground">Nessuna voce in questa categoria.</p>
-                              ) : (
-                                <CategoryEntries
+                          {custom.map((category) => {
+                            const entries = category.entries.filter((entry) => {
+                              if (!entryHasContent(readEntry(category, entry, doc.packages), entry.customerName)) return true;
+                              return operativeEntryMatchesSearch(category, entry, doc.packages, operativeSearch);
+                            });
+                            return (
+                              <div key={category.id} className="space-y-2">
+                                <div className={cn("flex items-center gap-2 rounded-md border-2 px-3 py-2", noteCategoryTone(category.id, true).border, noteCategoryTone(category.id, true).header)}>
+                                  <Input
+                                    value={category.name}
+                                    className="h-9 bg-background text-sm font-medium"
+                                    onChange={(event) => renameCategory(category.id, event.target.value)}
+                                  />
+                                  <Button type="button" variant="ghost" size="icon" aria-label="Elimina categoria" onClick={() => removeCategory(category.id)}>
+                                    <Trash2 className="h-4 w-4" />
+                                  </Button>
+                                </div>
+                                <OperativeCategoryTable
                                   category={category}
-                                  catalog={doc.materials}
+                                  entries={entries}
                                   packages={doc.packages}
+                                  catalog={doc.materials}
+                                  editing
                                   onEntry={(entryKey, next) => patchEntry(category.id, entryKey, () => next)}
                                   onRemove={(entryKey) => removeEntry(category.id, entryKey)}
                                   onRemoveCatalog={removeCatalogMaterial}
                                   onCreatePackage={createPackage}
                                   onUpdatePackage={updatePackage}
                                   onRemovePackage={removePackage}
+                                  actions={<AddButton onClick={() => addEntry(category.id)}>Voce</AddButton>}
                                 />
-                              )}
-                              <div className="border-t px-3 py-2">
-                                <AddButton onClick={() => addEntry(category.id)}>Voce</AddButton>
                               </div>
-                            </div>
-                          ))}
+                            );
+                          })}
                         </div>
                       )}
                     </section>
-                    {notes.map((category) => (
-                      <Section
-                        key={category.id}
-                        categoryId={category.id}
-                        title={category.name}
-                        hint=""
-                        count={category.entries.length}
-                        actions={<AddButton onClick={() => addEntry(category.id)}>Aggiungi</AddButton>}
-                      >
-                        <CategoryEntries
+                    {notes.map((category) => {
+                      const entries = category.entries.filter((entry) => {
+                        if (!entryHasContent(readEntry(category, entry, doc.packages), entry.customerName)) return true;
+                        return operativeEntryMatchesSearch(category, entry, doc.packages, operativeSearch);
+                      });
+                      return (
+                        <OperativeCategoryTable
+                          key={category.id}
                           category={category}
-                          catalog={doc.materials}
+                          entries={entries}
                           packages={doc.packages}
+                          catalog={doc.materials}
+                          editing
                           onEntry={(entryKey, next) => patchEntry(category.id, entryKey, () => next)}
                           onRemove={(entryKey) => removeEntry(category.id, entryKey)}
                           onCreatePackage={createPackage}
                           onUpdatePackage={updatePackage}
                           onRemovePackage={removePackage}
+                          actions={<AddButton onClick={() => addEntry(category.id)}>Aggiungi</AddButton>}
                         />
-                      </Section>
-                    ))}
+                      );
+                    })}
                   </>
                 ) : null}
               </div>
