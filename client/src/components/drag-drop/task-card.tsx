@@ -3661,43 +3661,6 @@ const valueFieldClass = (editable: boolean, manual: boolean) =>
               </div>
             </div>
 
-            <div className="grid grid-cols-2 gap-3 items-start">
-              <div>
-                <p className="text-sm font-semibold text-muted-foreground">Ultimo intervento</p>
-                <Input
-                  value={lastInterventionDisplay.label}
-                  readOnly
-                  className={copyableInputClass}
-                  tabIndex={-1}
-                  title={lastInterventionDisplay.written ? `Clicca per copiare · ${lastInterventionDisplay.written}` : "Clicca per copiare"}
-                  onFocus={(e) => e.currentTarget.blur()}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    if (lastInterventionDisplay.label !== "…" && lastInterventionDisplay.label !== "—") {
-                      void copyDialogValue(lastInterventionDisplay.written || lastInterventionDisplay.label);
-                    }
-                  }}
-                />
-              </div>
-              <div>
-                <p className="text-sm font-semibold text-muted-foreground">Ultimo giorno lavorato</p>
-                <Input
-                  value={lastWorkedDisplay.label}
-                  readOnly
-                  className={copyableInputClass}
-                  tabIndex={-1}
-                  title={lastWorkedDisplay.written ? `Clicca per copiare · ${lastWorkedDisplay.written}` : "Clicca per copiare"}
-                  onFocus={(e) => e.currentTarget.blur()}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    if (lastWorkedDisplay.label !== "…" && lastWorkedDisplay.label !== "—") {
-                      void copyDialogValue(lastWorkedDisplay.written || lastWorkedDisplay.label);
-                    }
-                  }}
-                />
-              </div>
-            </div>
-
             {/* Seconda riga: Indirizzo | Codice Appartamento | Durata pulizia */}
             <div className="grid grid-cols-2 gap-3 items-start">
               <div>
@@ -3888,8 +3851,8 @@ const valueFieldClass = (editable: boolean, manual: boolean) =>
               </div>
             </div>
 
-            {showTaskTriade && (
             <div className="grid grid-cols-2 gap-3">
+              {showTaskTriade ? (
               <div>
                 <p className="text-sm font-semibold text-muted-foreground mb-1 flex items-center gap-1">
                   Livello Triade
@@ -3907,8 +3870,25 @@ const valueFieldClass = (editable: boolean, manual: boolean) =>
                   />
                 </div>
               </div>
+              ) : null}
+              <div>
+                <p className="text-sm font-semibold text-muted-foreground">Ultimo intervento</p>
+                <Input
+                  value={lastInterventionDisplay.label}
+                  readOnly
+                  className={copyableInputClass}
+                  tabIndex={-1}
+                  title={lastInterventionDisplay.written ? `Clicca per copiare · ${lastInterventionDisplay.written}` : "Clicca per copiare"}
+                  onFocus={(e) => e.currentTarget.blur()}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    if (lastInterventionDisplay.label !== "…" && lastInterventionDisplay.label !== "—") {
+                      void copyDialogValue(lastInterventionDisplay.written || lastInterventionDisplay.label);
+                    }
+                  }}
+                />
+              </div>
             </div>
-            )}
 
             {/* Quinta riga: Pax-In - Pax-Out */}
             <div className="grid grid-cols-2 gap-4">
@@ -4777,6 +4757,23 @@ const valueFieldClass = (editable: boolean, manual: boolean) =>
                         className={displayInputClass}
                         tabIndex={-1}
                         onFocus={(e) => e.currentTarget.blur()}
+                      />
+                    </div>
+                    <div>
+                      <p className="text-sm font-semibold text-muted-foreground">Ultimo giorno lavorato</p>
+                      <Input
+                        value={lastWorkedDisplay.label}
+                        readOnly
+                        className={copyableInputClass}
+                        tabIndex={-1}
+                        title={lastWorkedDisplay.written ? `Clicca per copiare · ${lastWorkedDisplay.written}` : "Clicca per copiare"}
+                        onFocus={(e) => e.currentTarget.blur()}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          if (lastWorkedDisplay.label !== "…" && lastWorkedDisplay.label !== "—") {
+                            void copyDialogValue(lastWorkedDisplay.written || lastWorkedDisplay.label);
+                          }
+                        }}
                       />
                     </div>
                   </div>
