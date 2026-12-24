@@ -136,13 +136,12 @@ export function noteOperativeHits(doc: NoteOperativeDoc | null | undefined, logi
     if (!code || codeKey(code) !== wanted) continue;
     const title = String(note.title ?? "").trim();
     const notes = String(note.notes ?? "").trim();
-    const customer = String(note.customerName ?? "").trim();
     suspended.push({
-      choice: title || (note.done ? "Fatto" : null),
-      street: String(note.addressClient ?? "").trim() || null,
+      choice: title || null,
+      street: null,
       time: null,
       billing: null,
-      reasons: customer ? [{ label: "Cliente", text: customer }] : [],
+      reasons: [],
       materials: [],
       notes: notes ? [notes] : [],
     });
