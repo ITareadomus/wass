@@ -2803,12 +2803,22 @@ function OperativeSuspendedSection({
                       </td>
                       <td className="px-2 py-1.5 align-top">
                         <span className="inline-flex max-w-full items-center gap-1">
-                          {note.pinned ? (
+                          {note.pinned && note.priority !== "base" ? (
+                            <span className="inline-flex shrink-0 items-center" aria-label="Nota fissata con priorità" title="Nota fissata con priorità">
+                              <Pin
+                                className={cn(
+                                  "h-3.5 w-3.5",
+                                  note.priority === "urgente" ? "text-red-500" : "text-yellow-500",
+                                )}
+                              />
+                            </span>
+                          ) : note.priority !== "base" ? (
+                            <PriorityMark priority={note.priority} />
+                          ) : note.pinned ? (
                             <span className="inline-flex shrink-0 items-center" aria-label="Nota fissata" title="Nota fissata">
                               <Pin className="h-3.5 w-3.5 text-custom-blue" />
                             </span>
                           ) : null}
-                          {note.priority !== "base" ? <PriorityMark priority={note.priority} /> : null}
                           <CustomerChip name={note.customerName} />
                         </span>
                       </td>
