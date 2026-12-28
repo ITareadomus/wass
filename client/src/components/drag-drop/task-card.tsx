@@ -1411,6 +1411,12 @@ const valueFieldClass = (editable: boolean, manual: boolean) =>
         : hasOperativeNotes
           ? "operative"
           : null;
+  const noteMarkerTitle =
+    noteCardMarker === "suspended"
+      ? "Apri le note sospese"
+      : noteCardMarker === "both"
+        ? "Apri le note operative e sospese"
+        : "Apri le note operative";
   const dialogNoteHits = React.useMemo(
     () => noteOperativeHits(noteDoc.data, dialogNoteCode),
     [noteDoc.data, dialogNoteCode],
@@ -1441,7 +1447,6 @@ const valueFieldClass = (editable: boolean, manual: boolean) =>
           optionId,
           code: noteCode,
           street: String((task as any).address ?? "").trim() || null,
-          taskId: Number((task as any).task_id ?? (task as any).id) || null,
         }),
       });
       const body = await response.json().catch(() => ({}));
@@ -4201,29 +4206,14 @@ const valueFieldClass = (editable: boolean, manual: boolean) =>
                   >
                     {timelineViolationVisible && <SequenceSummaryViolationIndicator />}
                     {showTriadeBorder && <SequenceSummaryViolationIndicator tone="yellow" />}
-                    {noteCardMarker ? (
+                    {noteCardMarker && operationsScope !== "logistics" ? (
                       <button
                         type="button"
                         data-viewer-allow=""
-                        title={
-                          noteCardMarker === "suspended"
-                            ? "Apri le note sospese"
-                            : noteCardMarker === "both"
-                              ? "Apri le note operative e sospese"
-                              : "Apri le note operative"
-                        }
-                        aria-label={
-                          noteCardMarker === "suspended"
-                            ? "Apri le note sospese"
-                            : noteCardMarker === "both"
-                              ? "Apri le note operative e sospese"
-                              : "Apri le note operative"
-                        }
+                        title={noteMarkerTitle}
+                        aria-label={noteMarkerTitle}
                         className={cn(
-                          "absolute -top-1.5 z-[39] flex h-4 w-4 items-center justify-center rounded-full border-2 text-white shadow-md",
-                          operationsScope === "logistics" && cardLogisticsSequenceLabel
-                            ? "right-3.5"
-                            : "-right-1.5",
+                          "absolute -right-1.5 -top-1.5 z-[39] flex h-4 w-4 items-center justify-center rounded-full border-2 text-white shadow-md",
                           isPreAssignedReadonly
                             ? "border-amber-700 bg-amber-600"
                             : "border-purple-700 bg-purple-600",
@@ -4289,10 +4279,30 @@ const valueFieldClass = (editable: boolean, manual: boolean) =>
                     )}
 
                     {operationsScope === "logistics" && cardLogisticsSequenceLabel && (
-                      <LogisticsSequenceBadge
-                        sequence={cardLogisticsSequenceLabel}
-                        className="absolute -top-1.5 -right-1.5 z-[36]"
-                      />
+                      noteCardMarker ? (
+                        <button
+                          type="button"
+                          data-viewer-allow=""
+                          aria-label={`Sequenza ${cardLogisticsSequenceLabel}. ${noteMarkerTitle}`}
+                          className="absolute -right-1.5 -top-1.5 z-[39] flex rounded-full"
+                          onPointerDown={(event) => event.stopPropagation()}
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            requestOpenNoteOperative(effectiveWorkDate);
+                          }}
+                        >
+                          <LogisticsSequenceBadge
+                            sequence={cardLogisticsSequenceLabel}
+                            title={`Sequenza ${cardLogisticsSequenceLabel} · ${noteMarkerTitle}`}
+                            className="text-purple-600 dark:text-purple-400"
+                          />
+                        </button>
+                      ) : (
+                        <LogisticsSequenceBadge
+                          sequence={cardLogisticsSequenceLabel}
+                          className="absolute -top-1.5 -right-1.5 z-[36]"
+                        />
+                      )
                     )}
                     {operationsScope === "logistics" &&
                       isInTimeline &&

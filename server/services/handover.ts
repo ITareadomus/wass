@@ -910,8 +910,8 @@ export async function peekHandover(date: string): Promise<HandoverDocument> {
   });
 }
 
-const CANCELLED_TASKS_CATEGORY = "Task Annullati";
-const DUPLICATE_TASKS_CATEGORY = "Task doppi";
+/** Sezioni che bloccano i task con quel codice ADAM. Il nome è anche il motivo del lock. */
+const LOCKING_CATEGORIES = ["Task Annullati", "Task doppi"] as const;
 
 export function adamCodeKey(value: string): string {
   const trimmed = value.trim().toLowerCase();
@@ -919,34 +919,28 @@ export function adamCodeKey(value: string): string {
   return digits || trimmed;
 }
 
-async function listAdamCodesInCategory(date: string, categoryName: string): Promise<string[]> {
-  if (!isWorkDate(date)) return [];
-  return withConn(async (conn) => {
-    const [rows] = await conn.query<RowDataPacket[]>(
-      `SELECT v.value
-       FROM app_handover h
-       JOIN app_handover_entry e ON e.handover_id = h.id
-       JOIN app_handover_category c ON c.id = e.category_id AND c.active = 1 AND c.name = ?
-       JOIN app_handover_value v ON v.entry_id = e.id
-       JOIN app_handover_field f ON f.id = v.field_id AND f.kind = 'adam_code'
-       WHERE h.work_date = ?`,
-      [categoryName, date],
-    );
-    const keys = new Set<string>();
-    for (const row of rows) {
-      const key = adamCodeKey(String(row.value ?? ""));
-      if (key) keys.add(key);
-    }
-    return [...keys];
-  });
-}
-
-export async function listCancelledAdamCodes(date: string): Promise<string[]> {
-  return listAdamCodesInCategory(date, CANCELLED_TASKS_CATEGORY);
-}
-
-export async function listDuplicateAdamCodes(date: string): Promise<string[]> {
-  return listAdamCodesInCategory(date, DUPLICATE_TASKS_CATEGORY);
+export async function listLockingAdamCodes(date: string): Promise<Array<{ reason: string; codes: string[] }>> {
+  const groups = LOCKING_CATEGORIES.map((reason) => ({ reason: reason as string, keys: new Set<string>() }));
+  if (isWorkDate(date)) {
+    await withConn(async (conn) => {
+      const [rows] = await conn.query<RowDataPacket[]>(
+        `SELECT c.name, v.value
+         FROM app_handover h
+         JOIN app_handover_entry e ON e.handover_id = h.id
+         JOIN app_handover_category c ON c.id = e.category_id AND c.active = 1 AND c.name IN (${groups.map(() => "?").join(",")})
+         JOIN app_handover_value v ON v.entry_id = e.id
+         JOIN app_handover_field f ON f.id = v.field_id AND f.kind = 'adam_code'
+         WHERE h.work_date = ?`,
+        [...groups.map((group) => group.reason), date],
+      );
+      for (const row of rows) {
+        const name = String(row.name ?? "").trim().toLocaleLowerCase("it");
+        const key = adamCodeKey(String(row.value ?? ""));
+        if (key) groups.find((group) => group.reason.toLocaleLowerCase("it") === name)?.keys.add(key);
+      }
+    });
+  }
+  return groups.map(({ reason, keys }) => ({ reason, codes: Array.from(keys) }));
 }
 
 type HandoverLockSync = {
@@ -955,53 +949,20 @@ type HandoverLockSync = {
   lockedReasons: Record<number, string>;
 };
 
-async function categoryNameOf(categoryId: number): Promise<string> {
-  return withConn(async (conn) => {
-    const [rows] = await conn.query<RowDataPacket[]>(
-      `SELECT name FROM app_handover_category WHERE id = ? LIMIT 1`,
-      [categoryId],
-    );
-    return String(rows[0]?.name ?? "");
-  });
-}
-
-async function syncCancelledContainerLocks(date: string): Promise<HandoverLockSync> {
+async function syncNoteOperativeLocks(date: string): Promise<HandoverLockSync> {
   try {
     const { pgDailyAssignmentsService } = await import("./pg-daily-assignments-service");
-    const cancelled = await pgDailyAssignmentsService.ensureCancelledTaskContainerLocks(date);
-    const releasedDuplicates = await pgDailyAssignmentsService.releaseDuplicateShortcutLocks(date);
-    return {
-      lockedTaskIds: cancelled.lockedTaskIds,
-      releasedTaskIds: [...cancelled.releasedTaskIds, ...releasedDuplicates.releasedTaskIds],
-      lockedReasons: cancelled.lockedReasons ?? {},
-    };
+    return await pgDailyAssignmentsService.ensureNoteOperativeLocks(date);
   } catch (error) {
-    console.warn("Lock Task Annullati non applicato", error);
+    console.warn("Lock note operative (Task Annullati / Task doppi) non applicato", error);
     return { lockedTaskIds: [], releasedTaskIds: [], lockedReasons: {} };
-  }
-}
-
-async function lockDuplicateFromQuickEntry(date: string, taskId: number | null): Promise<HandoverLockSync> {
-  const base = await syncCancelledContainerLocks(date);
-  if (taskId == null) return base;
-  try {
-    const { pgDailyAssignmentsService } = await import("./pg-daily-assignments-service");
-    const locked = await pgDailyAssignmentsService.lockTaskFromDuplicateShortcut(date, taskId);
-    return {
-      lockedTaskIds: [...new Set([...base.lockedTaskIds, ...locked.lockedTaskIds])],
-      releasedTaskIds: base.releasedTaskIds.filter((id) => !locked.lockedTaskIds.includes(id)),
-      lockedReasons: { ...base.lockedReasons, ...locked.lockedReasons },
-    };
-  } catch (error) {
-    console.warn("Lock Task doppi non applicato", error);
-    return base;
   }
 }
 
 export async function appendHandoverTask(
   date: string,
   categoryId: number,
-  input: { code: string; street?: string | null; optionId?: number | null; taskId?: number | null },
+  input: { code: string; street?: string | null; optionId?: number | null },
 ): Promise<{
   ok: true;
   categoryId: number;
@@ -1059,11 +1020,7 @@ export async function appendHandoverTask(
       values: Object.fromEntries(values.map(([fieldId, value]) => [String(fieldId), value])),
     };
   });
-  const categoryName = await categoryNameOf(categoryId);
-  const taskId = input.taskId != null && Number.isInteger(input.taskId) && input.taskId > 0 ? input.taskId : null;
-  const locks = categoryName.trim().toLocaleLowerCase("it") === DUPLICATE_TASKS_CATEGORY.toLocaleLowerCase("it")
-    ? await lockDuplicateFromQuickEntry(date, taskId)
-    : await syncCancelledContainerLocks(date);
+  const locks = await syncNoteOperativeLocks(date);
   return { ...saved, ...locks };
 }
 
@@ -1417,7 +1374,7 @@ export async function saveHandover(
     await conn.query(`UPDATE app_handover SET updated_at = NOW() WHERE id = ?`, [handoverId]);
     return { materials: await listMaterials(conn), ...suspended, notices };
   });
-  const locks = await syncCancelledContainerLocks(date);
+  const locks = await syncNoteOperativeLocks(date);
   return { ...saved, ...locks };
 }
 

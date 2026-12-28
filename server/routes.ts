@@ -3069,12 +3069,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(400).json({ error: "Scegli una categoria" });
       }
       const optionId = req.body?.optionId == null || req.body?.optionId === "" ? null : Number(req.body.optionId);
-      const taskId = req.body?.taskId == null || req.body?.taskId === "" ? null : Number(req.body.taskId);
       const saved = await appendHandoverTask(date, categoryId, {
         code: String(req.body?.code ?? ""),
         street: req.body?.street == null ? null : String(req.body.street),
         optionId: optionId != null && Number.isInteger(optionId) ? optionId : null,
-        taskId: taskId != null && Number.isInteger(taskId) ? taskId : null,
       });
       res.json(saved);
     } catch (error: any) {

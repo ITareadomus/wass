@@ -1230,31 +1230,9 @@ html[data-viewer="1"] [role="slider"][data-first-apt-time-shift] {
     border-bottom: none !important;
   }
 
-  /* Seq | Tipo | Codice | Cliente | Indirizzo | Fin.cleaner | Out/In | Cleaner | Telefono | Divani | Chiavi | Note */
-  [data-print-driver-sheet] th:nth-child(1),
-  [data-print-driver-sheet] td:nth-child(1) { width: 4% !important; }
-  [data-print-driver-sheet] th:nth-child(2),
-  [data-print-driver-sheet] td:nth-child(2) { width: 4% !important; }
-  [data-print-driver-sheet] th:nth-child(3),
-  [data-print-driver-sheet] td:nth-child(3) { width: 8% !important; }
-  [data-print-driver-sheet] th:nth-child(4),
-  [data-print-driver-sheet] td:nth-child(4) { width: 8% !important; }
-  [data-print-driver-sheet] th:nth-child(5),
-  [data-print-driver-sheet] td:nth-child(5) { width: 12% !important; }
-  [data-print-driver-sheet] th:nth-child(6),
-  [data-print-driver-sheet] td:nth-child(6) { width: 7% !important; }
-  [data-print-driver-sheet] th:nth-child(7),
-  [data-print-driver-sheet] td:nth-child(7) { width: 7% !important; }
-  [data-print-driver-sheet] th:nth-child(8),
-  [data-print-driver-sheet] td:nth-child(8) { width: 7% !important; }
-  [data-print-driver-sheet] th:nth-child(9),
-  [data-print-driver-sheet] td:nth-child(9) { width: 8% !important; }
-  [data-print-driver-sheet] th:nth-child(10),
-  [data-print-driver-sheet] td:nth-child(10) { width: 6% !important; }
-  [data-print-driver-sheet] th:nth-child(11),
-  [data-print-driver-sheet] td:nth-child(11) { width: 5% !important; }
-  [data-print-driver-sheet] th:nth-child(12),
-  [data-print-driver-sheet] td:nth-child(12) { width: 24% !important; }
+  /* Larghezze calcolate in driver-sheet-columns.ts in base alle colonne scelte (con table-layout fixed contano solo i th) */
+  [data-print-driver-sheet] th[data-col] { width: var(--sheet-col-w) !important; }
+  [data-print-driver-sheet] td[data-col] { width: auto !important; }
 
   [data-print-driver-sheet] col {
     width: auto !important;
@@ -1345,19 +1323,19 @@ html[data-viewer="1"] [role="slider"][data-first-apt-time-shift] {
   }
 
   /* Tipo: resta 15px */
-  [data-print-driver-sheet] td.driver-sheet-col-lead:nth-child(2) {
+  [data-print-driver-sheet] td.driver-sheet-col-lead[data-col="tipo"] {
     font-size: 15px !important;
     white-space: nowrap !important;
   }
 
   /* Seq / Codice / Cliente (leggermente sotto il doppio pieno) */
-  [data-print-driver-sheet] td.driver-sheet-col-lead:nth-child(1) {
+  [data-print-driver-sheet] td.driver-sheet-col-lead[data-col="seq"] {
     font-size: 24px !important;
     white-space: nowrap !important;
   }
 
-  [data-print-driver-sheet] td.driver-sheet-col-lead:nth-child(3),
-  [data-print-driver-sheet] td.driver-sheet-col-lead:nth-child(4) {
+  [data-print-driver-sheet] td.driver-sheet-col-lead[data-col="codice"],
+  [data-print-driver-sheet] td.driver-sheet-col-lead[data-col="cliente"] {
     font-size: 20px !important;
     white-space: normal !important;
   }
@@ -1403,7 +1381,7 @@ html[data-viewer="1"] [role="slider"][data-first-apt-time-shift] {
     white-space: nowrap !important;
   }
 
-  [data-print-driver-sheet] td:nth-child(8),
+  [data-print-driver-sheet] td[data-col="cleaner"],
   [data-print-driver-sheet] .sheet-cleaner-wrap {
     overflow: hidden !important;
     max-width: 100% !important;

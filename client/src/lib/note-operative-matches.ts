@@ -1,3 +1,5 @@
+import { stripNoteRichText } from "@shared/note-rich-text";
+
 export type NoteOperativeEntryView = {
   choice: string | null;
   street: string | null;
@@ -165,4 +167,14 @@ export function noteOperativeHits(doc: NoteOperativeDoc | null | undefined, logi
     if (entries.length) hits.push({ categoryId: category.id ?? 0, category: category.name, dayOnly: category.dayOnly === true, entries });
   }
   return hits;
+}
+
+/** Solo il testo del campo "Note" (operative e sospese aperte), senza formattazione né doppioni. */
+export function noteOperativeTexts(doc: NoteOperativeDoc | null | undefined, logisticCode: string): string[] {
+  const texts = noteOperativeHits(doc, logisticCode)
+    .flatMap((hit) => hit.entries)
+    .flatMap((entry) => entry.notes)
+    .map((note) => stripNoteRichText(note))
+    .filter(Boolean);
+  return Array.from(new Set(texts));
 }

@@ -1,4 +1,5 @@
-import { useMemo, useState } from "react";
+import { useMemo, useState, type CSSProperties } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { Link } from "wouter";
 import {
   ArrowLeft,
@@ -10,6 +11,15 @@ import {
   Printer,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { DriverSheetColumnsButton } from "@/components/driver-sheet-columns-button";
+import {
+  DRIVER_SHEET_COLUMNS,
+  driverSheetPrintWidths,
+  useDriverSheetColumns,
+  type DriverSheetColumnId,
+} from "@/lib/driver-sheet-columns";
+import { noteOperativeTexts, type NoteOperativeDoc } from "@/lib/note-operative-matches";
+import { usePassaggioConsegneEnabled } from "@/lib/passaggio-consegne-enabled";
 import type { SequenceSummaryEntry, SequenceSummaryGroup } from "@/lib/sequence-summary";
 import {
   logisticsKindSequenceDotClass,
@@ -96,7 +106,7 @@ function SheetCleanerCell({
   );
 }
 
-function SheetCustomerNoteCell({
+function SheetNoteCell({
   note,
   logisticCode,
   onOpen,
@@ -195,11 +205,12 @@ export default function LogisticsDriverSequenceSheet({
   isLoading = false,
 }: LogisticsDriverSequenceSheetProps) {
   const [isLoadOrder, setIsLoadOrder] = useState(false);
-  const [customerNoteDialog, setCustomerNoteDialog] = useState<{
+  const [noteDialog, setNoteDialog] = useState<{
     open: boolean;
+    title: string;
     note: string;
     logisticCode: string;
-  }>({ open: false, note: "", logisticCode: "" });
+  }>({ open: false, title: "", note: "", logisticCode: "" });
   const [accessKeysDialog, setAccessKeysDialog] = useState<{
     open: boolean;
     logisticCode: string;
@@ -215,6 +226,30 @@ export default function LogisticsDriverSequenceSheet({
     () => (isLoadOrder ? [...group.tasks].reverse() : group.tasks),
     [group.tasks, isLoadOrder]
   );
+
+  const noteOperativeEnabled = usePassaggioConsegneEnabled();
+  const { isVisible, setVisible, reset: resetColumns } = useDriverSheetColumns();
+  const availableColumns = DRIVER_SHEET_COLUMNS.filter(
+    (column) => column.id !== "noteOperative" || noteOperativeEnabled
+  );
+  const visibleColumns = availableColumns.filter(isVisible);
+  const printWidths = driverSheetPrintWidths(visibleColumns);
+  const shows = (id: DriverSheetColumnId) => printWidths.has(id);
+  const noteOperativeOn = shows("noteOperative");
+  const noteDoc = useQuery<NoteOperativeDoc>({
+    queryKey: ["/api/handover", "peek", workDate],
+    enabled: noteOperativeOn && Boolean(workDate),
+    staleTime: 0,
+    refetchOnWindowFocus: true,
+    queryFn: async () => {
+      const response = await fetch(`/api/handover?date=${encodeURIComponent(workDate)}&peek=1`);
+      if (!response.ok) throw new Error("note operative");
+      return response.json();
+    },
+  });
+  // Non si stampa mentre le note si stanno caricando: il foglio uscirebbe senza.
+  const notesLoading = noteOperativeOn && noteDoc.isFetching;
+  const notesFailed = noteOperativeOn && noteDoc.isError;
 
   return (
     <div
@@ -273,6 +308,11 @@ export default function LogisticsDriverSequenceSheet({
               <p className="mt-0.5 hidden text-[11px] text-muted-foreground print:mt-1 print:block print:text-[13px] print:text-black">
                 {workDate} · {isLoadOrder ? "Ordine di carico" : "Ordine di giro"}
               </p>
+              {notesFailed && (
+                <p className="mt-0.5 text-[11px] font-semibold text-red-600">
+                  Note operative non caricate: ricarica la pagina prima di stampare.
+                </p>
+              )}
             </div>
           </div>
           <div className="ml-auto flex shrink-0 items-center gap-1.5">
@@ -292,16 +332,27 @@ export default function LogisticsDriverSequenceSheet({
                 )}
               </div>
             )}
+            <DriverSheetColumnsButton
+              columns={availableColumns}
+              isVisible={isVisible}
+              onChange={setVisible}
+              onReset={resetColumns}
+            />
             <Button
               type="button"
               variant="outline"
               size="sm"
               className="flex h-7 shrink-0 items-center gap-1 border-2 border-custom-blue px-2 text-[10px] font-semibold print:hidden"
               onClick={() => window.print()}
-              title="Stampa scheda"
+              disabled={notesLoading}
+              title={notesLoading ? "Caricamento note operative…" : "Stampa scheda"}
               aria-label="Stampa scheda"
             >
-              <Printer className="h-3 w-3 shrink-0" aria-hidden />
+              {notesLoading ? (
+                <Loader2 className="h-3 w-3 shrink-0 animate-spin" aria-hidden />
+              ) : (
+                <Printer className="h-3 w-3 shrink-0" aria-hidden />
+              )}
               Stampa
             </Button>
             <Button
@@ -328,46 +379,27 @@ export default function LogisticsDriverSequenceSheet({
           <div className="driver-sheet-print-table min-w-0 overflow-x-auto overflow-y-visible rounded-lg border border-custom-blue/40 bg-background shadow-sm print:overflow-visible print:rounded-none print:p-0 print:shadow-none">
           <table className="w-full border-collapse text-xs print:table-fixed print:text-[8px]">
             <thead className="sticky top-0 z-10 bg-muted/95 backdrop-blur-sm print:static print:bg-[#eee]">
-              <tr className="border-b border-custom-blue/30 print:border-black/40">
-                <th className="driver-sheet-col-lead h-9 w-[52px] min-w-[52px] max-w-[52px] border-r border-border/60 px-2 py-2 text-center align-middle text-[11px] font-semibold uppercase tracking-wide text-muted-foreground print:min-w-0 print:px-1 print:py-1 print:text-[7px] print:text-black">
-                  Seq.
-                </th>
-                <th className="driver-sheet-col-lead h-9 w-[44px] min-w-[44px] max-w-[56px] border-r border-border/60 px-1 py-2 text-center align-middle text-[11px] font-semibold uppercase tracking-wide text-muted-foreground print:min-w-0 print:px-1 print:py-1 print:text-[7px] print:text-black">
-                  Tipo
-                </th>
-                <th className="driver-sheet-col-lead h-9 min-w-[88px] border-r border-border/60 px-2 py-2 text-center align-middle text-[11px] font-semibold uppercase tracking-wide text-muted-foreground print:min-w-0 print:px-1 print:py-1 print:text-[7px] print:text-black">
-                  <span className="print:hidden">Codice adam</span>
-                  <span className="hidden print:inline">Codice</span>
-                </th>
-                <th className="driver-sheet-col-lead h-9 min-w-[100px] border-r border-border/60 px-2 py-2 text-center align-middle text-[11px] font-semibold uppercase tracking-wide text-muted-foreground print:min-w-0 print:px-1 print:py-1 print:text-[7px] print:text-black">
-                  Cliente
-                </th>
-                <th className="driver-sheet-col-emphasis h-9 min-w-[140px] border-r border-border/60 px-2 py-2 text-left align-middle text-[11px] font-semibold uppercase tracking-wide text-muted-foreground print:min-w-0 print:px-1 print:py-1 print:text-[7px] print:text-black">
-                  Indirizzo
-                </th>
-                <th className="h-9 min-w-[140px] border-r border-border/60 px-2 py-2 text-center align-middle text-[11px] font-semibold uppercase tracking-wide text-muted-foreground print:min-w-0 print:px-1 print:py-1 print:text-[7px] print:text-black">
-                  <span className="print:hidden">Finestra di lavoro cleaner</span>
-                  <span className="hidden print:inline">Fin. cleaner</span>
-                </th>
-                <th className="h-9 min-w-[120px] border-r border-border/60 px-2 py-2 text-center align-middle text-[11px] font-semibold uppercase tracking-wide text-muted-foreground print:min-w-0 print:px-1 print:py-1 print:text-[7px] print:text-black">
-                  <span className="print:hidden">Check-out / Check-in</span>
-                  <span className="hidden print:inline">Out/In</span>
-                </th>
-                <th className="driver-sheet-col-emphasis h-9 min-w-[88px] border-r border-border/60 px-2 py-2 text-center align-middle text-[11px] font-semibold uppercase tracking-wide text-muted-foreground print:min-w-0 print:px-1 print:py-1 print:text-[7px] print:text-black">
-                  Cleaner
-                </th>
-                <th className="h-9 min-w-[88px] border-r border-border/60 px-2 py-2 text-center align-middle text-[11px] font-semibold uppercase tracking-wide text-muted-foreground print:min-w-0 print:px-1 print:py-1 print:text-[7px] print:text-black">
-                  Telefono
-                </th>
-                <th className="h-9 min-w-[100px] border-r border-border/60 px-2 py-2 text-left align-middle text-[11px] font-semibold uppercase tracking-wide text-muted-foreground print:min-w-0 print:px-1 print:py-1 print:text-[7px] print:text-black">
-                  Divani
-                </th>
-                <th className="h-9 min-w-[72px] max-w-[120px] border-r border-border/60 px-1 py-2 text-center align-middle text-[11px] font-semibold uppercase tracking-wide text-muted-foreground print:min-w-0 print:px-1 print:py-1 print:text-[7px] print:text-black">
-                  Chiavi
-                </th>
-                <th className="h-9 min-w-[160px] px-2 py-2 text-left align-middle text-[11px] font-semibold uppercase tracking-wide text-muted-foreground print:min-w-0 print:px-1 print:py-1 print:text-[7px] print:text-black">
-                  Note
-                </th>
+              <tr className="border-b border-custom-blue/30 print:border-black/40 [&>*:last-child]:border-r-0">
+                {visibleColumns.map((column) => (
+                  <th
+                    key={column.id}
+                    data-col={column.id}
+                    style={{ "--sheet-col-w": `${printWidths.get(column.id)}%` } as CSSProperties}
+                    className={cn(
+                      "h-9 border-r border-border/60 py-2 align-middle text-[11px] font-semibold uppercase tracking-wide text-muted-foreground print:min-w-0 print:px-1 print:py-1 print:text-[7px] print:text-black",
+                      column.headClass
+                    )}
+                  >
+                    {column.printLabel ? (
+                      <>
+                        <span className="print:hidden">{column.label}</span>
+                        <span className="hidden print:inline">{column.printLabel}</span>
+                      </>
+                    ) : (
+                      column.label
+                    )}
+                  </th>
+                ))}
               </tr>
             </thead>
             <tbody>
@@ -382,7 +414,7 @@ export default function LogisticsDriverSequenceSheet({
                   <tr
                     key={`${group.id}-${entry.taskId}`}
                     className={cn(
-                      "border-b border-border/60 transition-colors",
+                      "border-b border-border/60 transition-colors [&>*:last-child]:border-r-0",
                       !isTimelineViolated && !statusColored && "hover:bg-muted/50",
                       rowIndex % 2 === 1 && !statusColored && "bg-muted/20",
                       isTimelineViolated && "driver-sheet-row--violated",
@@ -417,7 +449,7 @@ export default function LogisticsDriverSequenceSheet({
                       }
                     }}
                     >
-                    <td className="driver-sheet-col-lead relative w-[52px] min-w-[52px] max-w-[52px] overflow-visible border-r border-border/40 px-2 py-2 text-center align-middle print:static print:overflow-hidden">
+                    <td data-col="seq" className="driver-sheet-col-lead relative w-[52px] min-w-[52px] max-w-[52px] overflow-visible border-r border-border/40 px-2 py-2 text-center align-middle print:static print:overflow-hidden">
                       {isTimelineViolated && (
                         <span className="print:hidden">
                           <SequenceSummaryViolationIndicator />
@@ -437,63 +469,96 @@ export default function LogisticsDriverSequenceSheet({
                         {entry.sequence}
                       </span>
                     </td>
-                    <td className="driver-sheet-col-lead w-[44px] min-w-[44px] max-w-[56px] border-r border-border/40 px-1 py-2 text-center align-middle font-bold tabular-nums">
-                      {logisticsKindShortLabel(entry.logisticsTaskKind)}
-                    </td>
-                    <td className="driver-sheet-col-lead border-r border-border/40 px-2 py-2 text-center align-middle font-semibold">
-                      {entry.logisticCode || "N/D"}
-                    </td>
-                    <td className="driver-sheet-col-lead border-r border-border/40 px-2 py-2 text-center align-middle">
-                      {entry.customerAlias || "—"}
-                    </td>
-                    <td className="driver-sheet-col-emphasis border-r border-border/40 px-2 py-2 align-top">
-                      {entry.address || "—"}
-                    </td>
-                    <td className="border-r border-border/40 px-2 py-2 text-center align-middle whitespace-nowrap print:min-w-0 print:whitespace-normal print:px-1 print:py-1">
-                      {entry.hkWindow}
-                    </td>
-                    <td className="border-r border-border/40 px-2 py-2 text-center align-middle">
-                      <div className="flex justify-center">
-                        <SheetCheckInOut
-                          checkoutTime={entry.checkoutTime}
-                          checkinTime={entry.checkinTime}
-                        />
-                      </div>
-                    </td>
-                    <td className="driver-sheet-col-emphasis border-r border-border/40 px-2 py-2 text-center align-middle">
-                      <div className="sheet-cleaner-wrap flex min-w-0 max-w-full justify-center">
-                        <SheetCleanerCell
-                          cleanerLabel={entry.cleanerLabel}
-                          cleanerSequence={entry.cleanerSequence}
-                        />
-                      </div>
-                    </td>
-                    <td className="border-r border-border/40 px-2 py-2 text-center align-middle whitespace-nowrap print:min-w-0 print:whitespace-normal print:px-1 print:py-1">
-                      {entry.cleanerPhone || "—"}
-                    </td>
-                    <td className="border-r border-border/40 px-2 py-2 align-top whitespace-nowrap print:min-w-0 print:whitespace-normal print:px-1 print:py-1">
-                      {entry.sofabedLabel || "—"}
-                    </td>
-                    <td className="border-r border-border/40 px-1 py-2 text-center align-middle">
-                      <div className="flex justify-center">
-                        <SheetAccessKeysCell
-                          bundles={entry.accessBundles ?? []}
+                    {shows("tipo") && (
+                      <td data-col="tipo" className="driver-sheet-col-lead w-[44px] min-w-[44px] max-w-[56px] border-r border-border/40 px-1 py-2 text-center align-middle font-bold tabular-nums">
+                        {logisticsKindShortLabel(entry.logisticsTaskKind)}
+                      </td>
+                    )}
+                    {shows("codice") && (
+                      <td data-col="codice" className="driver-sheet-col-lead border-r border-border/40 px-2 py-2 text-center align-middle font-semibold">
+                        {entry.logisticCode || "N/D"}
+                      </td>
+                    )}
+                    {shows("cliente") && (
+                      <td data-col="cliente" className="driver-sheet-col-lead border-r border-border/40 px-2 py-2 text-center align-middle">
+                        {entry.customerAlias || "—"}
+                      </td>
+                    )}
+                    {shows("indirizzo") && (
+                      <td data-col="indirizzo" className="driver-sheet-col-emphasis border-r border-border/40 px-2 py-2 align-top">
+                        {entry.address || "—"}
+                      </td>
+                    )}
+                    {shows("finestra") && (
+                      <td data-col="finestra" className="border-r border-border/40 px-2 py-2 text-center align-middle whitespace-nowrap print:min-w-0 print:whitespace-normal print:px-1 print:py-1">
+                        {entry.hkWindow}
+                      </td>
+                    )}
+                    {shows("outin") && (
+                      <td data-col="outin" className="border-r border-border/40 px-2 py-2 text-center align-middle">
+                        <div className="flex justify-center">
+                          <SheetCheckInOut
+                            checkoutTime={entry.checkoutTime}
+                            checkinTime={entry.checkinTime}
+                          />
+                        </div>
+                      </td>
+                    )}
+                    {shows("cleaner") && (
+                      <td data-col="cleaner" className="driver-sheet-col-emphasis border-r border-border/40 px-2 py-2 text-center align-middle">
+                        <div className="sheet-cleaner-wrap flex min-w-0 max-w-full justify-center">
+                          <SheetCleanerCell
+                            cleanerLabel={entry.cleanerLabel}
+                            cleanerSequence={entry.cleanerSequence}
+                          />
+                        </div>
+                      </td>
+                    )}
+                    {shows("telefono") && (
+                      <td data-col="telefono" className="border-r border-border/40 px-2 py-2 text-center align-middle whitespace-nowrap print:min-w-0 print:whitespace-normal print:px-1 print:py-1">
+                        {entry.cleanerPhone || "—"}
+                      </td>
+                    )}
+                    {shows("divani") && (
+                      <td data-col="divani" className="border-r border-border/40 px-2 py-2 align-top whitespace-nowrap print:min-w-0 print:whitespace-normal print:px-1 print:py-1">
+                        {entry.sofabedLabel || "—"}
+                      </td>
+                    )}
+                    {shows("chiavi") && (
+                      <td data-col="chiavi" className="border-r border-border/40 px-1 py-2 text-center align-middle">
+                        <div className="flex justify-center">
+                          <SheetAccessKeysCell
+                            bundles={entry.accessBundles ?? []}
+                            logisticCode={entry.logisticCode || "N/D"}
+                            onOpen={(bundles, logisticCode) =>
+                              setAccessKeysDialog({ open: true, bundles, logisticCode })
+                            }
+                          />
+                        </div>
+                      </td>
+                    )}
+                    {noteOperativeOn && (
+                      <td data-col="noteOperative" className="border-r border-border/40 px-2 py-2 align-top print:min-w-0 print:whitespace-pre-wrap print:break-words print:px-1 print:py-1">
+                        <SheetNoteCell
+                          note={noteOperativeTexts(noteDoc.data, entry.logisticCode ?? "").join("\n")}
                           logisticCode={entry.logisticCode || "N/D"}
-                          onOpen={(bundles, logisticCode) =>
-                            setAccessKeysDialog({ open: true, bundles, logisticCode })
+                          onOpen={(note, logisticCode) =>
+                            setNoteDialog({ open: true, title: "Note operative", note, logisticCode })
                           }
                         />
-                      </div>
-                    </td>
-                    <td className="px-2 py-2 align-top print:min-w-0 print:whitespace-pre-wrap print:break-words print:px-1 print:py-1">
-                      <SheetCustomerNoteCell
-                        note={entry.customerNote ?? ""}
-                        logisticCode={entry.logisticCode || "N/D"}
-                        onOpen={(note, logisticCode) =>
-                          setCustomerNoteDialog({ open: true, note, logisticCode })
-                        }
-                      />
-                    </td>
+                      </td>
+                    )}
+                    {shows("note") && (
+                      <td data-col="note" className="px-2 py-2 align-top print:min-w-0 print:whitespace-pre-wrap print:break-words print:px-1 print:py-1">
+                        <SheetNoteCell
+                          note={entry.customerNote ?? ""}
+                          logisticCode={entry.logisticCode || "N/D"}
+                          onOpen={(note, logisticCode) =>
+                            setNoteDialog({ open: true, title: "Note del cliente", note, logisticCode })
+                          }
+                        />
+                      </td>
+                    )}
                   </tr>
                 );
               })}
@@ -504,22 +569,22 @@ export default function LogisticsDriverSequenceSheet({
       </div>
 
       <Dialog
-        open={customerNoteDialog.open}
-        onOpenChange={(open) => setCustomerNoteDialog((prev) => ({ ...prev, open }))}
+        open={noteDialog.open}
+        onOpenChange={(open) => setNoteDialog((prev) => ({ ...prev, open }))}
       >
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
             <DialogTitle className="flex flex-wrap items-baseline gap-x-1">
-              <span>Note del cliente</span>
+              <span>{noteDialog.title}</span>
               <span className="text-sm font-normal text-muted-foreground">
-                del task <strong>{customerNoteDialog.logisticCode}</strong>
+                del task <strong>{noteDialog.logisticCode}</strong>
               </span>
             </DialogTitle>
           </DialogHeader>
           <Textarea
             readOnly
             tabIndex={-1}
-            value={customerNoteDialog.note}
+            value={noteDialog.note}
             className="mt-2 min-h-[120px] resize-none cursor-default whitespace-pre-wrap break-words border-slate-300 bg-white text-foreground focus-visible:ring-0 focus-visible:ring-offset-0 dark:border-slate-600 dark:bg-slate-950 dark:text-slate-50"
           />
           <div className="mt-4 flex justify-end">
@@ -527,7 +592,7 @@ export default function LogisticsDriverSequenceSheet({
               variant="outline"
               size="sm"
               className="border-2 border-custom-blue"
-              onClick={() => setCustomerNoteDialog((prev) => ({ ...prev, open: false }))}
+              onClick={() => setNoteDialog((prev) => ({ ...prev, open: false }))}
             >
               Chiudi
             </Button>

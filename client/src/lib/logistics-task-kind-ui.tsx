@@ -130,16 +130,18 @@ export function LogisticsSequenceBadge({
   sequence,
   size = "card",
   className,
+  title,
 }: {
   sequence: string | number;
   size?: "card" | "inline";
   className?: string;
+  title?: string;
 }) {
   const label = String(sequence);
   return (
     <span
       className={cn(logisticsSequenceBadgeClass(label, size), className)}
-      title={`Sequenza ${label}`}
+      title={title ?? `Sequenza ${label}`}
     >
       {label}
     </span>
