@@ -18,7 +18,7 @@ import {
   useDriverSheetColumns,
   type DriverSheetColumnId,
 } from "@/lib/driver-sheet-columns";
-import { noteOperativeTexts, type NoteOperativeDoc } from "@/lib/note-operative-matches";
+import { driverSheetNoteTexts, type NoteOperativeDoc } from "@/lib/note-operative-matches";
 import { usePassaggioConsegneEnabled } from "@/lib/passaggio-consegne-enabled";
 import type { SequenceSummaryEntry, SequenceSummaryGroup } from "@/lib/sequence-summary";
 import {
@@ -540,7 +540,7 @@ export default function LogisticsDriverSequenceSheet({
                     {noteOperativeOn && (
                       <td data-col="noteOperative" className="border-r border-border/40 px-2 py-2 align-top print:min-w-0 print:whitespace-pre-wrap print:break-words print:px-1 print:py-1">
                         <SheetNoteCell
-                          note={noteOperativeTexts(noteDoc.data, entry.logisticCode ?? "").join("\n")}
+                          note={driverSheetNoteTexts(noteDoc.data, entry.logisticCode ?? "").join("\n")}
                           logisticCode={entry.logisticCode || "N/D"}
                           onOpen={(note, logisticCode) =>
                             setNoteDialog({ open: true, title: "Note operative", note, logisticCode })

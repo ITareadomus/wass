@@ -207,9 +207,16 @@ export function noteOperativeHits(
   return hits;
 }
 
-/** Solo il testo del campo "Note" (operative e sospese aperte), senza formattazione né doppioni. */
-export function noteOperativeTexts(doc: NoteOperativeDoc | null | undefined, logisticCode: string): string[] {
+/**
+ * Categorie che servono agli autisti, per ID perché i nomi cambiano tra dev e produzione:
+ * 3 Restituzioni Strutture, 4 Pulizie Straordinarie, 5 Logistiche Varie, 10 Gestione Tessili.
+ */
+const DRIVER_SHEET_CATEGORY_IDS = new Set([3, 4, 5, 10]);
+
+/** Stampa autisti: solo il testo del campo "Note" delle categorie che li riguardano, senza formattazione né doppioni. */
+export function driverSheetNoteTexts(doc: NoteOperativeDoc | null | undefined, logisticCode: string): string[] {
   const texts = noteOperativeHits(doc, logisticCode)
+    .filter((hit) => DRIVER_SHEET_CATEGORY_IDS.has(hit.categoryId))
     .flatMap((hit) => hit.entries)
     .flatMap((entry) => entry.notes)
     .map((note) => stripNoteRichText(note))
