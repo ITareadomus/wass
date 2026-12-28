@@ -13,7 +13,10 @@ import { usePassaggioConsegneEnabled } from "@/lib/passaggio-consegne-enabled";
 import { noteOperativeOpenDate, useNoteOperativeOpenToken } from "@/lib/note-operative-open";
 import {
   NOTE_OPERATIVE_DOCK_MAX_PX,
+  NOTE_OPERATIVE_DOCK_MIN_HEIGHT_PX,
   NOTE_OPERATIVE_DOCK_MIN_PX,
+  defaultNoteOperativeDockHeight,
+  readNoteOperativeDockHeight,
   readNoteOperativeDockWidth,
   registerNoteOperativeDockHost,
   setNoteOperativeLayout,
@@ -23,6 +26,7 @@ import {
   useNoteOperativeLayout,
   useNoteOperativeOpen,
   useNoteOperativeWideEnough,
+  writeNoteOperativeDockHeight,
   writeNoteOperativeDockWidth,
 } from "@/lib/note-operative-layout";
 import {
@@ -1202,7 +1206,7 @@ function CustomerChip({ name }: { name: string }) {
   const label = name.trim();
   if (!label) return <span className="text-muted-foreground">—</span>;
   return (
-    <span className={cn("inline-flex max-w-full whitespace-normal break-words rounded-md border px-1.5 py-0.5 text-xs font-semibold leading-4", customerTone(label, assigned))}>
+    <span className={cn("inline-flex max-w-full whitespace-normal break-normal rounded-md border px-1.5 py-0.5 text-xs font-semibold leading-4", customerTone(label, assigned))}>
       {label}
     </span>
   );
@@ -1284,6 +1288,11 @@ const CustomerTonesContext = createContext<Map<string, string>>(new Map());
 
 const ActiveStructuresContext = createContext<ActiveStructure[]>([]);
 const ListHostContext = createContext<HTMLElement | null>(null);
+const CompactNotesContext = createContext(false);
+
+function useCompactNotes() {
+  return useContext(CompactNotesContext);
+}
 
 function structureDetail(row: ActiveStructure): string {
   return [row.address, row.alias].map((part) => String(part ?? "").trim()).filter(Boolean).join(" — ");
@@ -1846,17 +1855,52 @@ export function PassaggioConsegneButton({
   );
 }
 
+function measureNoteDockMaxHeight(aside: HTMLElement | null, alignTop: boolean): number {
+  const column = aside?.parentElement?.firstElementChild;
+  if (!(column instanceof HTMLElement)) return defaultNoteOperativeDockHeight();
+  const topGap = alignTop ? 17 : 0;
+  return Math.max(NOTE_OPERATIVE_DOCK_MIN_HEIGHT_PX, Math.round(column.offsetHeight - topGap));
+}
+
+function clampNoteDockHeight(height: number, maxHeight: number): number {
+  return Math.min(maxHeight, Math.max(NOTE_OPERATIVE_DOCK_MIN_HEIGHT_PX, Math.round(height)));
+}
+
 export function NoteOperativeDockSlot({ alignTop = false }: { alignTop?: boolean }) {
   const visible = useNoteOperativeDockVisible();
   const [width, setWidth] = useState(readNoteOperativeDockWidth);
+  const [height, setHeight] = useState(() => readNoteOperativeDockHeight() ?? defaultNoteOperativeDockHeight());
+  const [maxHeight, setMaxHeight] = useState(() => defaultNoteOperativeDockHeight());
   const hostRef = useRef<HTMLDivElement | null>(null);
+  const asideRef = useRef<HTMLElement | null>(null);
 
   useLayoutEffect(() => {
     registerNoteOperativeDockHost(visible ? hostRef.current : null);
     return () => registerNoteOperativeDockHost(null);
   }, [visible]);
 
+  useLayoutEffect(() => {
+    if (!visible) return;
+    const aside = asideRef.current;
+    const column = aside?.parentElement?.firstElementChild;
+    const update = () => {
+      const nextMax = measureNoteDockMaxHeight(aside, alignTop);
+      setMaxHeight(nextMax);
+      setHeight((current) => clampNoteDockHeight(current, nextMax));
+    };
+    update();
+    const observer = new ResizeObserver(update);
+    if (column instanceof HTMLElement) observer.observe(column);
+    window.addEventListener("resize", update);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("resize", update);
+    };
+  }, [alignTop, visible]);
+
   if (!visible) return null;
+
+  const resolvedHeight = clampNoteDockHeight(height, maxHeight);
 
   const resize = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (event.button !== 0) return;
@@ -1882,15 +1926,38 @@ export function NoteOperativeDockSlot({ alignTop = false }: { alignTop?: boolean
     window.addEventListener("pointerup", onUp);
   };
 
+  const resizeHeight = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    const startY = event.clientY;
+    const startHeight = resolvedHeight;
+    const limit = measureNoteDockMaxHeight(asideRef.current, alignTop);
+    const onMove = (moveEvent: PointerEvent) => {
+      setHeight(clampNoteDockHeight(startHeight + (moveEvent.clientY - startY), limit));
+    };
+    const onUp = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      setHeight((current) => {
+        const next = clampNoteDockHeight(current, measureNoteDockMaxHeight(asideRef.current, alignTop));
+        writeNoteOperativeDockHeight(next);
+        return next;
+      });
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+  };
+
   return (
     <aside
+      ref={asideRef}
       className={cn(
         "sticky top-0 flex shrink-0 flex-col self-start print:!hidden",
         alignTop && "mt-[17px]",
       )}
       style={{ width }}
     >
-      <div className="relative h-[calc(100vh-1rem)] shrink-0">
+      <div className="relative shrink-0" style={{ height: resolvedHeight }}>
         <div
           className="absolute inset-y-0 -left-2 z-30 flex w-4 cursor-ew-resize items-center justify-center"
           title="Trascina per ridimensionare le note"
@@ -1898,6 +1965,14 @@ export function NoteOperativeDockSlot({ alignTop = false }: { alignTop?: boolean
           onPointerDown={resize}
         >
           <span className="h-10 w-1 rounded-full bg-custom-blue/70" />
+        </div>
+        <div
+          className="absolute inset-x-0 -bottom-2 z-30 flex h-4 cursor-ns-resize items-center justify-center"
+          title="Trascina per ridimensionare le note in altezza"
+          aria-label="Ridimensiona l'altezza delle note operative"
+          onPointerDown={resizeHeight}
+        >
+          <span className="h-1 w-10 rounded-full bg-custom-blue/70" />
         </div>
         <div ref={hostRef} className="h-full min-h-0" />
       </div>
@@ -2731,6 +2806,7 @@ function OperativeSuspendedSection({
   onDone?: (key: string, done: boolean) => void;
   glow?: boolean;
 }) {
+  const compact = useCompactNotes();
   const visible = sortSuspendedNotes(notes.filter(suspendedHasContent));
   const [open, setOpen] = useState(true);
   const [openKey, setOpenKey] = useState<string | null>(null);
@@ -2764,6 +2840,89 @@ function OperativeSuspendedSection({
         </span>
       </button>
       {open ? (
+        compact ? (
+          <ul>
+            {visible.map((note) => {
+              const closed = openKey !== note.key;
+              const title = note.title.trim();
+              return (
+                <li
+                  key={note.id ?? note.key}
+                  className={cn("border-t border-border", suspendedRowTone(note, false))}
+                >
+                  <div
+                    className="flex cursor-pointer items-start gap-1.5 px-2 py-2"
+                    onClick={() => setOpenKey((current) => (current === note.key ? null : note.key))}
+                  >
+                    <button
+                      type="button"
+                      aria-expanded={!closed}
+                      aria-label={closed ? "Apri nota sospesa" : "Chiudi nota sospesa"}
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        setOpenKey((current) => (current === note.key ? null : note.key));
+                      }}
+                      className="mt-0.5 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-muted"
+                    >
+                      <ChevronDown className={cn("h-3.5 w-3.5 transition-transform", closed && "-rotate-90")} />
+                    </button>
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {note.pinned && note.priority !== "base" ? (
+                          <span className="inline-flex shrink-0 items-center" aria-label="Nota fissata con priorità" title="Nota fissata con priorità">
+                            <Pin
+                              className={cn(
+                                "h-3.5 w-3.5",
+                                note.priority === "urgente" ? "text-red-500" : "text-yellow-500",
+                              )}
+                            />
+                          </span>
+                        ) : note.priority !== "base" ? (
+                          <PriorityMark priority={note.priority} />
+                        ) : note.pinned ? (
+                          <span className="inline-flex shrink-0 items-center" aria-label="Nota fissata" title="Nota fissata">
+                            <Pin className="h-3.5 w-3.5 text-custom-blue" />
+                          </span>
+                        ) : null}
+                        <CustomerChip name={note.customerName} />
+                        <AdamCodeChip code={note.adamCode} />
+                      </div>
+                      {title ? <p className="font-semibold tracking-wide">{title}</p> : null}
+                      <p className="text-sm leading-5 text-foreground/90">{note.addressClient.trim() || "—"}</p>
+                      <p className="text-xs text-muted-foreground" title={`Data richiesta: ${formatNoteDate(note.requestedDate)}`}>
+                        {formatShortNoteDate(note.requestedDate)}
+                      </p>
+                    </div>
+                    <div className="shrink-0 pt-0.5" onClick={(event) => event.stopPropagation()}>
+                      <SuspendedDoneCheck
+                        done={note.done}
+                        large={false}
+                        disabled={!onDone}
+                        onToggle={() => {
+                          if (!note.done && note.pinned) {
+                            setPinNote(note);
+                            setPinOpen(true);
+                            return;
+                          }
+                          onDone?.(note.key, !note.done);
+                        }}
+                      />
+                    </div>
+                  </div>
+                  {!closed ? (
+                    <div className="px-3 pb-2">
+                      {!noteRichTextIsEmpty(note.notes) ? (
+                        <NoteRichTextView value={note.notes} className="text-sm leading-5 text-foreground" />
+                      ) : (
+                        <p className="text-sm text-muted-foreground">Nessun testo.</p>
+                      )}
+                    </div>
+                  ) : null}
+                </li>
+              );
+            })}
+          </ul>
+        ) : (
         <div className="overflow-x-auto">
           <table className="w-full table-fixed border-collapse text-left text-sm">
             <thead className="bg-muted/60 text-xs font-semibold text-muted-foreground">
@@ -2867,6 +3026,7 @@ function OperativeSuspendedSection({
             </tbody>
           </table>
         </div>
+        )
       ) : null}
       <AlertDialog open={pinOpen} onOpenChange={setPinOpen}>
         <AlertDialogContent data-viewer-allow="">
@@ -2947,6 +3107,7 @@ function OperativeCategoryTable({
   onUpdatePackage?: (packageId: number, name: string, items: { materialId: number; quantity: number }[]) => Promise<void>;
   onRemovePackage?: (packageId: number) => void;
 }) {
+  const compact = useCompactNotes();
   const structures = useContext(ActiveStructuresContext);
   const premiumByCode = useMemo(() => {
     const map = new Map<string, boolean>();
@@ -3005,6 +3166,255 @@ function OperativeCategoryTable({
         <p className="px-3 py-4 text-sm text-muted-foreground">
           {editing ? "Nessuna voce in questa categoria." : "Nessuna nota per questa data."}
         </p>
+      ) : compact ? (
+        <ul>
+          {entries.map((entry) => {
+            const bits = readEntry(category, entry, packages);
+            const closed = openKey !== entry.key;
+            const clock = bits.time ? bits.time.replace(/^0(\d:)/, "$1") : null;
+            const premium = bits.code ? premiumByCode.has(bits.code.trim().toLowerCase()) : false;
+            const codeField = category.fields.find((field) => field.kind === "adam_code");
+            const streetField = category.fields.find((field) => field.kind === "street");
+            const choiceField = category.fields.find((field) => field.kind === "choice");
+            const timeField = category.fields.find((field) => field.kind === "time");
+            const billingField = category.fields.find((field) => field.kind === "yes_no");
+            const notesField = category.fields.find((field) => field.kind === "long_text");
+            const materialsField = category.fields.find((field) => field.kind === "materials");
+            const choiceVisible = choiceField ? isFieldVisible(choiceField, entry, category.fields) : false;
+            const timeVisible = timeField ? isFieldVisible(timeField, entry, category.fields) : false;
+            const billingVisible = billingField ? isFieldVisible(billingField, entry, category.fields) : false;
+            const materialsVisible = materialsField ? isFieldVisible(materialsField, entry, category.fields) : false;
+            return (
+              <li key={entry.id ?? entry.key} className="border-t border-border">
+                <div
+                  className="flex cursor-pointer items-start gap-1.5 px-2 py-2 hover:bg-muted/40"
+                  onClick={() => setOpenKey((current) => (editing ? entry.key : current === entry.key ? null : entry.key))}
+                >
+                  <button
+                    type="button"
+                    aria-expanded={!closed}
+                    aria-label={closed ? "Apri voce" : "Chiudi voce"}
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      setOpenKey((current) => (current === entry.key ? null : entry.key));
+                    }}
+                    className="mt-0.5 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-muted"
+                  >
+                    {editing ? <Pencil className="h-3.5 w-3.5" /> : <ChevronDown className={cn("h-3.5 w-3.5 transition-transform", closed && "-rotate-90")} />}
+                  </button>
+                  <div className="min-w-0 flex-1 space-y-1.5" onClick={(event) => editing && event.stopPropagation()}>
+                    {editing ? (
+                      <CustomerNameField
+                        value={entry.customerName}
+                        onChange={(customerName) => onEntry?.(entry.key, { ...entry, customerName })}
+                      />
+                    ) : (
+                      <CustomerChip name={entry.customerName} />
+                    )}
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {hasCode ? (
+                        editing && codeField ? (
+                          <AdamCodeField
+                            value={entry.values[String(codeField.id)] ?? ""}
+                            onCodice={(codice, via, customerName) => {
+                              const values = { ...entry.values, [String(codeField.id)]: codice };
+                              if (via && streetField) values[String(streetField.id)] = via;
+                              onEntry?.(entry.key, {
+                                ...entry,
+                                values,
+                                customerName: customerName ?? entry.customerName,
+                              });
+                            }}
+                          />
+                        ) : bits.code ? (
+                          <span
+                            className={cn(
+                              "inline-flex items-center rounded-lg border px-2 py-0.5 font-mono text-sm font-bold tracking-wide",
+                              straordinaria
+                                ? "border-red-500 bg-red-500/20 text-red-700 dark:text-red-300"
+                                : premium
+                                  ? "border-yellow-600 bg-yellow-500/30 text-yellow-800 dark:border-yellow-400 dark:bg-yellow-500/40 dark:text-yellow-200"
+                                  : "border-green-600 bg-green-500/30 text-green-800 dark:border-green-400 dark:bg-green-500/40 dark:text-green-200",
+                            )}
+                          >
+                            {bits.code}
+                          </span>
+                        ) : null
+                      ) : null}
+                      {hasChoice ? (
+                        editing && choiceField && choiceVisible ? (
+                          <select
+                            className={cn(fieldClass, "h-8 min-w-[7rem] rounded-md border px-1 text-foreground")}
+                            value={entry.values[String(choiceField.id)] ?? ""}
+                            onChange={(event) => setValue(entry, choiceField.id, event.target.value)}
+                          >
+                            <option value="">—</option>
+                            {choiceField.options.map((option) => (
+                              <option key={option.id} value={String(option.id)}>
+                                {option.label}
+                              </option>
+                            ))}
+                          </select>
+                        ) : bits.choice ? (
+                          <span className={cn("inline-flex items-center rounded border px-2 py-0.5 text-xs font-medium uppercase", noteChoiceChipClass(bits.choice))}>
+                            {bits.choice}
+                          </span>
+                        ) : null
+                      ) : null}
+                      {hasTime ? (
+                        editing && timeField && timeVisible ? (
+                          <Input
+                            type="time"
+                            className={cn(fieldClass, "h-8 w-[7.5rem] px-1")}
+                            value={entry.values[String(timeField.id)] ?? ""}
+                            onChange={(event) => setValue(entry, timeField.id, event.target.value)}
+                          />
+                        ) : clock ? (
+                          <span className={cn("inline-flex items-center rounded border px-2 py-0.5 text-xs font-semibold", noteDeadlineChipClass(bits.choice, tone.chip))}>
+                            {clock}
+                          </span>
+                        ) : null
+                      ) : null}
+                      {hasBilling ? (
+                        editing && billingField && billingVisible ? (
+                          <select
+                            className={cn(fieldClass, "h-8 min-w-[6rem] rounded-md border px-1 text-foreground")}
+                            value={entry.values[String(billingField.id)] ?? ""}
+                            onChange={(event) => setValue(entry, billingField.id, event.target.value)}
+                          >
+                            <option value="">—</option>
+                            <option value="1">Sì</option>
+                            <option value="0">No</option>
+                          </select>
+                        ) : bits.billing ? (
+                          <span
+                            className={cn(
+                              "inline-flex items-center rounded border px-2 py-0.5 text-xs font-medium uppercase",
+                              bits.billing === "Sì"
+                                ? "border-green-600 bg-green-500/30 text-green-800 dark:border-green-400 dark:bg-green-500/40 dark:text-green-200"
+                                : "border-red-500 bg-red-500/20 text-red-700 dark:text-red-300",
+                            )}
+                          >
+                            {bits.billing === "Sì" ? "Sì" : "No"}
+                          </span>
+                        ) : null
+                      ) : null}
+                    </div>
+                    {hasStreet ? (
+                      editing && streetField ? (
+                        <Input
+                          className={cn(fieldClass, "h-8 px-2")}
+                          value={entry.values[String(streetField.id)] ?? ""}
+                          onChange={(event) => setValue(entry, streetField.id, event.target.value)}
+                        />
+                      ) : (
+                        <p className="text-sm leading-5 text-foreground/90">{bits.street || "—"}</p>
+                      )
+                    ) : null}
+                    {reasonField ? (
+                      editing ? (
+                        <Input
+                          className={cn(fieldClass, "h-8 px-2")}
+                          placeholder={reasonField.label}
+                          value={entry.values[String(reasonField.id)] ?? ""}
+                          onChange={(event) => setValue(entry, reasonField.id, event.target.value)}
+                        />
+                      ) : bits.reasons[0]?.text ? (
+                        <p className="text-sm leading-5 text-foreground">
+                          <span className="text-muted-foreground">{reasonField.label}: </span>
+                          {bits.reasons[0].text}
+                        </p>
+                      ) : null
+                    ) : null}
+                    {hasMaterials && bits.materials.length > 0 ? (
+                      <div className="flex flex-wrap gap-1">
+                        {bits.materials.map((item) =>
+                          item.items ? (
+                            <Popover key={item.key}>
+                              <PopoverTrigger asChild>
+                                <button
+                                  type="button"
+                                  className="inline-flex items-center rounded border border-yellow-600 bg-yellow-100 px-2 py-0.5 text-xs font-medium text-yellow-800 hover:bg-yellow-200 dark:border-yellow-400 dark:bg-yellow-950 dark:text-yellow-200 dark:hover:bg-yellow-900"
+                                  onClick={(event) => event.stopPropagation()}
+                                >
+                                  {item.label}
+                                </button>
+                              </PopoverTrigger>
+                              <PopoverContent align="start" className="z-[80] w-auto max-w-xs p-3 text-left text-sm">
+                                {item.items.length === 0 ? (
+                                  <p className="text-muted-foreground">Nessun materiale</p>
+                                ) : (
+                                  <ul className="space-y-1">
+                                    {item.items.map((line) => (
+                                      <li key={line.materialId}>{packageItemLabel(line)}</li>
+                                    ))}
+                                  </ul>
+                                )}
+                              </PopoverContent>
+                            </Popover>
+                          ) : (
+                            <span
+                              key={item.key}
+                              className="inline-flex items-center rounded border border-yellow-600 bg-yellow-100 px-2 py-0.5 text-xs font-medium text-yellow-800 dark:border-yellow-400 dark:bg-yellow-950 dark:text-yellow-200"
+                            >
+                              {item.label}
+                            </span>
+                          ),
+                        )}
+                      </div>
+                    ) : null}
+                    {notesOnly ? (
+                      bits.notes[0] ? <p className="line-clamp-2 text-sm leading-5">{bits.notes[0]}</p> : <p className="text-sm text-muted-foreground">—</p>
+                    ) : null}
+                  </div>
+                </div>
+                {!closed ? (
+                  <div className="bg-muted/30 px-3 py-2">
+                    {editing ? (
+                      <div className="space-y-2" onClick={(event) => event.stopPropagation()}>
+                        {hasMaterials && materialsVisible && materialsField && catalog ? (
+                          <MaterialPicker
+                            fieldId={materialsField.id}
+                            catalog={catalog}
+                            packages={packages}
+                            selected={entry.materials}
+                            onChange={(materials) => onEntry?.(entry.key, { ...entry, materials })}
+                            onRemoveCatalog={onRemoveCatalog}
+                            onCreatePackage={onCreatePackage}
+                            onUpdatePackage={onUpdatePackage}
+                            onRemovePackage={onRemovePackage}
+                          />
+                        ) : null}
+                        {notesField ? (
+                          <Textarea
+                            value={entry.values[String(notesField.id)] ?? ""}
+                            placeholder="Note"
+                            onChange={(event) => setValue(entry, notesField.id, event.target.value)}
+                            className="min-h-[56px] resize-y border-border/70 text-sm shadow-none"
+                          />
+                        ) : null}
+                        <div className="flex justify-end">
+                          <Button type="button" variant="ghost" size="sm" className="h-8 px-2 text-muted-foreground" onClick={() => onRemove?.(entry.key)}>
+                            <Trash2 className="mr-1.5 h-3.5 w-3.5" />
+                            Rimuovi
+                          </Button>
+                        </div>
+                      </div>
+                    ) : bits.notes.length > 0 ? (
+                      bits.notes.map((note) => (
+                        <p key={note} className="whitespace-pre-wrap text-sm leading-5 text-foreground">
+                          {note}
+                        </p>
+                      ))
+                    ) : (
+                      <p className="text-sm text-muted-foreground">Nessun testo.</p>
+                    )}
+                  </div>
+                ) : null}
+              </li>
+            );
+          })}
+        </ul>
       ) : (
         <div className="overflow-x-auto">
           <table className="w-full table-fixed border-collapse text-left text-sm">
@@ -3313,6 +3723,7 @@ function ReadSheet({
   daySuspendedNotes?: HandoverSuspendedNote[];
   onSuspendedDone?: (key: string, done: boolean) => void;
 }) {
+  const compact = useCompactNotes();
   const [search, setSearch] = useState("");
   const filledSections = withNotesLast(
     doc.categories.map((category) => ({
@@ -3379,7 +3790,7 @@ function ReadSheet({
           onChange={(event) => setSearch(event.target.value)}
         />
       </label>
-      <nav className="sticky top-0 z-10 -mx-5 border-b border-border/70 bg-background/95 px-5 py-2 backdrop-blur">
+      <nav className={cn("sticky top-0 z-10 border-b border-border/70 bg-background/95 py-2 backdrop-blur", compact ? "-mx-3 px-3" : "-mx-5 px-5")}>
         <div ref={indexRef} className="scrollbar-hide flex gap-1.5 overflow-x-auto">
           {suspendedVisible.length > 0 ? (
             <button
@@ -3874,9 +4285,23 @@ function PassaggioConsegneDialog({
   const dockHost = useNoteOperativeDockHost();
   const wantsDock = open && sheet === "operative" && layout === "docked" && wideEnough;
   const docked = wantsDock && dockHost != null;
+  const [sheetWidth, setSheetWidth] = useState(0);
+  const compactNotes = sheetWidth > 0 ? sheetWidth < 720 : docked;
   const key = dateKey(date);
   const keyRef = useRef(key);
   keyRef.current = key;
+
+  useLayoutEffect(() => {
+    if (!dialogNode) {
+      setSheetWidth(0);
+      return;
+    }
+    const update = () => setSheetWidth(dialogNode.getBoundingClientRect().width);
+    update();
+    const observer = new ResizeObserver(update);
+    observer.observe(dialogNode);
+    return () => observer.disconnect();
+  }, [dialogNode]);
 
   useEffect(() => {
     if (open && !wasOpen.current) {
@@ -4495,7 +4920,7 @@ function PassaggioConsegneDialog({
 
   const sheetBody = (
     <>
-          <DialogHeader className="space-y-4 border-b bg-card px-5 py-4 text-left">
+          <DialogHeader className={cn("border-b bg-card text-left", compactNotes ? "space-y-3 px-3 py-3" : "space-y-4 px-5 py-4")}>
             <div className="flex items-start justify-between gap-3">
               <div className="flex min-w-0 items-start gap-3">
                 <span className="mt-0.5 inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-custom-blue text-white">
@@ -4503,9 +4928,9 @@ function PassaggioConsegneDialog({
                 </span>
                 <div className="min-w-0">
                   {docked ? (
-                    <h2 className="text-lg font-semibold">{sheetTitle}</h2>
+                    <h2 className="truncate text-lg font-semibold">{sheetTitle}</h2>
                   ) : (
-                    <DialogTitle className="text-lg font-semibold">{sheetTitle}</DialogTitle>
+                    <DialogTitle className="truncate text-lg font-semibold">{sheetTitle}</DialogTitle>
                   )}
                   {statusLabel ? (
                     docked ? (
@@ -4537,7 +4962,7 @@ function PassaggioConsegneDialog({
                 </Button>
               </div>
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               {sheet === "operative" ? (
               <div className="flex shrink-0 items-center gap-1">
                 <Button
@@ -4675,10 +5100,11 @@ function PassaggioConsegneDialog({
           </DialogHeader>
 
           <ListHostContext.Provider value={dialogNode}>
+            <CompactNotesContext.Provider value={compactNotes}>
             <ActiveStructuresContext.Provider value={structures}>
             <CustomerNamesContext.Provider value={customers}>
             <CustomerTonesContext.Provider value={customerTones}>
-              <div className={cn("min-h-0 flex-1 space-y-3 overflow-y-auto bg-muted/20 px-5 pb-4", mode === "read" ? "pt-0" : "pt-4")}>
+              <div className={cn("min-h-0 flex-1 space-y-3 overflow-y-auto bg-muted/20 pb-4", compactNotes ? "px-3" : "px-5", mode === "read" ? "pt-0" : "pt-4")}>
                 {loading ? (
                   <div className="flex items-center justify-center gap-2 py-16 text-sm text-muted-foreground">
                     <Loader2 className="h-4 w-4 animate-spin" />
@@ -4875,6 +5301,7 @@ function PassaggioConsegneDialog({
             </CustomerTonesContext.Provider>
             </CustomerNamesContext.Provider>
             </ActiveStructuresContext.Provider>
+            </CompactNotesContext.Provider>
           </ListHostContext.Provider>
     </>
   );

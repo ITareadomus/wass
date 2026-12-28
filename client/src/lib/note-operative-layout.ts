@@ -1,12 +1,14 @@
 import { useSyncExternalStore } from "react";
 
 export const NOTE_OPERATIVE_DOCK_MIN_WIDTH = 1280;
-export const NOTE_OPERATIVE_DOCK_MIN_PX = 320;
+export const NOTE_OPERATIVE_DOCK_MIN_PX = 360;
 export const NOTE_OPERATIVE_DOCK_MAX_PX = 760;
-export const NOTE_OPERATIVE_DOCK_DEFAULT_PX = 480;
+export const NOTE_OPERATIVE_DOCK_DEFAULT_PX = 520;
+export const NOTE_OPERATIVE_DOCK_MIN_HEIGHT_PX = 280;
 
 const LAYOUT_KEY = "note_operative_layout";
 const WIDTH_KEY = "note_operative_docked_width";
+const HEIGHT_KEY = "note_operative_docked_height";
 
 type NoteOperativeLayout = "floating" | "docked";
 
@@ -29,7 +31,9 @@ function readLayout(): NoteOperativeLayout {
 
 export function readNoteOperativeDockWidth(): number {
   try {
-    const value = Number(localStorage.getItem(WIDTH_KEY));
+    const raw = localStorage.getItem(WIDTH_KEY);
+    if (raw == null || raw.trim() === "") return NOTE_OPERATIVE_DOCK_DEFAULT_PX;
+    const value = Number(raw);
     if (Number.isFinite(value)) {
       return Math.min(NOTE_OPERATIVE_DOCK_MAX_PX, Math.max(NOTE_OPERATIVE_DOCK_MIN_PX, value));
     }
@@ -45,6 +49,31 @@ export function writeNoteOperativeDockWidth(width: number) {
   } catch {
     /* larghezza non persistita */
   }
+}
+
+export function readNoteOperativeDockHeight(): number | null {
+  try {
+    const raw = localStorage.getItem(HEIGHT_KEY);
+    if (raw == null || raw.trim() === "") return null;
+    const value = Number(raw);
+    if (Number.isFinite(value) && value > 0) return value;
+  } catch {
+    /* altezza di default */
+  }
+  return null;
+}
+
+export function writeNoteOperativeDockHeight(height: number) {
+  try {
+    localStorage.setItem(HEIGHT_KEY, String(Math.round(height)));
+  } catch {
+    /* altezza non persistita */
+  }
+}
+
+export function defaultNoteOperativeDockHeight(): number {
+  if (typeof window === "undefined") return 640;
+  return Math.max(NOTE_OPERATIVE_DOCK_MIN_HEIGHT_PX, window.innerHeight - 16);
 }
 
 export function setNoteOperativeOpen(next: boolean) {
