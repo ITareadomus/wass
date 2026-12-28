@@ -2791,6 +2791,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         }
         const hasReportIds = new Set<number>();
         const lastWorkedByCleanerId = new Map<number, string>();
+        const workedDayCounts = new Map<number, { weekly_days: number; monthly_days: number }>();
 
         try {
           const adamConnection = await mysql.createConnection({
@@ -2866,6 +2867,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
               if (Number.isFinite(id)) hasReportIds.add(id);
             }
             await rcm.addCollaboratorUserIdsWithReportOnDate(adamConnection, workDate, hasReportIds);
+            const dayCounts = await rcm.loadWorkedDayCounts(adamConnection, workDate);
+            for (const [id, counts] of dayCounts) workedDayCounts.set(id, counts);
           } finally {
             await adamConnection.end();
           }
@@ -2875,10 +2878,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
         selectedCleaners.cleaners = cleanersList.map((c: any) => {
           const cId = Number(c.id);
+          const dayCounts = workedDayCounts.get(cId);
           return {
             ...c,
             last_worked_date: lastWorkedByCleanerId.get(cId) ?? null,
             show_plus_one: inProgramIds.has(cId) && !hasReportIds.has(cId),
+            weekly_days: dayCounts?.weekly_days ?? 0,
+            monthly_days: dayCounts?.monthly_days ?? 0,
           };
         });
       }
@@ -3404,6 +3410,7 @@ function parseAnagraficaTime(raw: string): string | null {
 
       // Arricchisci con last_worked_date, in_program (se post-invio) e has_report da ADAM
       const lastWorkedByCleanerId = new Map<number, string>();
+      const workedDayCounts = new Map<number, { weekly_days: number; monthly_days: number }>();
       try {
         const adamConnection = await mysql.createConnection({
           host: databaseConfig.mysql.host,
@@ -3480,6 +3487,8 @@ function parseAnagraficaTime(raw: string): string | null {
             if (Number.isFinite(id)) hasReportIds.add(id);
           }
           await rcm.addCollaboratorUserIdsWithReportOnDate(adamConnection, workDate, hasReportIds);
+          const dayCounts = await rcm.loadWorkedDayCounts(adamConnection, workDate);
+          for (const [id, counts] of dayCounts) workedDayCounts.set(id, counts);
         } finally {
           await adamConnection.end();
         }
@@ -3490,10 +3499,13 @@ function parseAnagraficaTime(raw: string): string | null {
       cleaners = cleaners.map((c: any) => {
         const cId = Number(c.id);
         const show_plus_one = inProgramIds.has(cId) && !hasReportIds.has(cId);
+        const dayCounts = workedDayCounts.get(cId);
         return {
           ...c,
           last_worked_date: lastWorkedByCleanerId.get(cId) ?? null,
           show_plus_one,
+          weekly_days: dayCounts?.weekly_days ?? 0,
+          monthly_days: dayCounts?.monthly_days ?? 0,
         };
       });
 

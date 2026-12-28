@@ -113,7 +113,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Checkbox } from "@/components/ui/checkbox";
-import { HelpCircle, ChevronLeft, ChevronRight, Save, Pencil, Calendar as CalendarIcon, Lock, LockOpen, Users, UserPlus, Trash2, RefreshCw, Truck, Building2, User, ClipboardList } from "lucide-react";
+import { HelpCircle, ChevronLeft, ChevronRight, Save, Pencil, Calendar as CalendarIcon, Lock, LockOpen, Users, UserPlus, Trash2, RefreshCw, Truck, Building2, User, ClipboardList, Cloud } from "lucide-react";
 import { CleanerSelectorDialog } from "@/components/dialogs/cleaner-selector-dialog";
 import { cn } from "@/lib/utils";
 import { copyTextToClipboard, isCopyableTaskValue, showCopiedNotice } from "@/lib/copy-text";
@@ -1401,6 +1401,16 @@ const valueFieldClass = (editable: boolean, manual: boolean) =>
   const noteCode = String((task as any).logistic_code ?? (task as any).name ?? "").trim();
   const dialogNoteCode = String((displayTask as any).logistic_code ?? (displayTask as any).name ?? noteCode).trim();
   const noteHits = React.useMemo(() => noteOperativeHits(noteDoc.data, noteCode), [noteDoc.data, noteCode]);
+  const hasSuspendedNotes = noteHits.some((hit) => hit.categoryId === 0);
+  const hasOperativeNotes = noteHits.some((hit) => hit.categoryId !== 0);
+  const noteCardMarker =
+    hasOperativeNotes && hasSuspendedNotes
+      ? "both"
+      : hasSuspendedNotes
+        ? "suspended"
+        : hasOperativeNotes
+          ? "operative"
+          : null;
   const dialogNoteHits = React.useMemo(
     () => noteOperativeHits(noteDoc.data, dialogNoteCode),
     [noteDoc.data, dialogNoteCode],
@@ -4191,20 +4201,44 @@ const valueFieldClass = (editable: boolean, manual: boolean) =>
                   >
                     {timelineViolationVisible && <SequenceSummaryViolationIndicator />}
                     {showTriadeBorder && <SequenceSummaryViolationIndicator tone="yellow" />}
-                    {noteHits.length > 0 ? (
+                    {noteCardMarker ? (
                       <button
                         type="button"
                         data-viewer-allow=""
-                        title="Apri le note operative"
-                        aria-label="Apri le note operative"
-                        className="absolute -right-1.5 -top-1.5 z-[38] inline-flex h-4 w-4 items-center justify-center rounded-full border border-custom-blue bg-background text-custom-blue shadow-sm"
+                        title={
+                          noteCardMarker === "suspended"
+                            ? "Apri le note sospese"
+                            : noteCardMarker === "both"
+                              ? "Apri le note operative e sospese"
+                              : "Apri le note operative"
+                        }
+                        aria-label={
+                          noteCardMarker === "suspended"
+                            ? "Apri le note sospese"
+                            : noteCardMarker === "both"
+                              ? "Apri le note operative e sospese"
+                              : "Apri le note operative"
+                        }
+                        className={cn(
+                          "absolute -top-1.5 z-[39] flex h-4 w-4 items-center justify-center rounded-full border-2 text-white shadow-md",
+                          operationsScope === "logistics" && cardLogisticsSequenceLabel
+                            ? "right-3.5"
+                            : "-right-1.5",
+                          isPreAssignedReadonly
+                            ? "border-amber-700 bg-amber-600"
+                            : "border-purple-700 bg-purple-600",
+                        )}
                         onPointerDown={(event) => event.stopPropagation()}
                         onClick={(event) => {
                           event.stopPropagation();
                           requestOpenNoteOperative(effectiveWorkDate);
                         }}
                       >
-                        <ClipboardList className="h-2.5 w-2.5" aria-hidden />
+                        {noteCardMarker === "suspended" ? (
+                          <Cloud className="h-2.5 w-2.5" strokeWidth={2.5} aria-hidden />
+                        ) : (
+                          <ClipboardList className="h-2.5 w-2.5" strokeWidth={2.5} aria-hidden />
+                        )}
                       </button>
                     ) : null}
                     {isInTimeline &&
@@ -4370,8 +4404,8 @@ const valueFieldClass = (editable: boolean, manual: boolean) =>
                           </span>
                         )}
                         {(task as any).collaborator_count > 1 && (
-                          <Badge className="bg-purple-500 hover:bg-purple-600 px-0.5 py-0 h-3.5 flex items-center shrink-0">
-                            <span className="text-[10px]">👥</span>
+                          <Badge className="bg-indigo-500 hover:bg-indigo-600 px-0.5 py-0 h-3.5 flex items-center shrink-0 text-white" title="Collaborazione">
+                            <Users className="h-2.5 w-2.5 text-white" strokeWidth={2.5} aria-hidden />
                           </Badge>
                         )}
                       </div>
@@ -4821,7 +4855,7 @@ const valueFieldClass = (editable: boolean, manual: boolean) =>
                 <div
                   className={cn(
                     "flex items-center justify-between mb-2 rounded-md px-2 py-1 transition-colors",
-                    hasCollaboration && "cursor-pointer hover:bg-purple-50 dark:hover:bg-purple-900/20"
+                    hasCollaboration && "cursor-pointer hover:bg-indigo-50 dark:hover:bg-indigo-900/20"
                   )}
                   role={hasCollaboration ? "button" : undefined}
                   tabIndex={hasCollaboration ? 0 : -1}
@@ -4841,7 +4875,7 @@ const valueFieldClass = (editable: boolean, manual: boolean) =>
                       "flex items-center gap-2 rounded px-1 py-0.5"
                     )}
                   >
-                    <Users className="w-4 h-4 text-purple-600" />
+                    <Users className="w-4 h-4 text-indigo-600" />
                     <span className="text-sm font-semibold text-muted-foreground">
                       Collaboratori
                     </span>
@@ -4881,7 +4915,7 @@ const valueFieldClass = (editable: boolean, manual: boolean) =>
                           openAddCollaboratorDialog();
                         }}
                         disabled={isTaskReadOnly}
-                        className="flex items-center gap-1 border-2 border-purple-300 dark:border-purple-700 hover:bg-purple-50 dark:hover:bg-purple-900/20"
+                        className="flex items-center gap-1 border-2 border-indigo-300 dark:border-indigo-700 hover:bg-indigo-50 dark:hover:bg-indigo-900/20"
                       >
                         <UserPlus className="w-3 h-3" />
                         Aggiungi collaboratore
@@ -4984,7 +5018,7 @@ const valueFieldClass = (editable: boolean, manual: boolean) =>
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
-              <Users className="w-4 h-4 text-purple-600" />
+              <Users className="w-4 h-4 text-indigo-600" />
               Dettagli collaborazione
             </DialogTitle>
             <DialogDescription>
@@ -4992,10 +5026,10 @@ const valueFieldClass = (editable: boolean, manual: boolean) =>
             </DialogDescription>
           </DialogHeader>
           {hasCollaboration ? (
-            <div className="text-sm text-muted-foreground mt-2 p-3 bg-purple-50 dark:bg-purple-900/20 rounded border border-purple-300 dark:border-purple-700">
+            <div className="text-sm text-muted-foreground mt-2 p-3 bg-indigo-50 dark:bg-indigo-900/20 rounded border border-indigo-300 dark:border-indigo-700">
               <div className="flex items-center gap-2 mb-2">
-                <Users className="w-4 h-4 text-purple-600" />
-                <span className="font-semibold text-purple-700 dark:text-purple-300">
+                <Users className="w-4 h-4 text-indigo-600" />
+                <span className="font-semibold text-indigo-700 dark:text-indigo-300">
                   Collaborazione ({(displayTask as any).collaborator_count} cleaners)
                 </span>
               </div>
@@ -5108,7 +5142,7 @@ const valueFieldClass = (editable: boolean, manual: boolean) =>
               onMinutesChange={setEditingShareMinutes}
               onSubmit={handleSaveCollaboratorShare}
             />
-            <p className="text-xs text-purple-600 dark:text-purple-400">
+            <p className="text-xs text-indigo-600 dark:text-indigo-400">
               {(() => {
                 const next = hourMinuteFieldsToMinutes(editingShareHours, editingShareMinutes);
                 const others = taskCollaborators
@@ -5247,7 +5281,7 @@ const valueFieldClass = (editable: boolean, manual: boolean) =>
               onSubmit={handleSaveDuration}
             />
             {hasCollaboration && (
-              <p className="text-xs text-purple-600 dark:text-purple-400">
+              <p className="text-xs text-indigo-600 dark:text-indigo-400">
                 {(() => {
                   const total = hourMinuteFieldsToMinutes(editingDurationHours, editingDurationMinutes);
                   const count = getCollaboratorCount(displayTask);
@@ -5754,7 +5788,7 @@ const valueFieldClass = (editable: boolean, manual: boolean) =>
                 <p className="text-base text-foreground font-semibold mb-3">
                   La collaborazione verrà rimossa e la task tornerà nei containers con la durata originale.
                 </p>
-                <div className="bg-purple-50 dark:bg-purple-900/20 rounded p-3 mb-3 text-sm">
+                <div className="bg-indigo-50 dark:bg-indigo-900/20 rounded p-3 mb-3 text-sm">
                   <p>
                     <strong>Durata al rientro:</strong>{" "}
                     {formatCleaningHours(
@@ -5777,7 +5811,7 @@ const valueFieldClass = (editable: boolean, manual: boolean) =>
           <AlertDialogFooter>
             <AlertDialogCancel
               onClick={() => setShowDissolveDialog(false)}
-              className="border-2 border-purple-300 dark:border-purple-700"
+              className="border-2 border-indigo-300 dark:border-indigo-700"
               disabled={isDissolvingCollaboration}
             >
               Annulla
@@ -5824,7 +5858,7 @@ const valueFieldClass = (editable: boolean, manual: boolean) =>
                 }
               }}
               disabled={isDissolvingCollaboration}
-              className="bg-background hover:bg-accent text-foreground border-2 border-purple-300 dark:border-purple-700 shadow-sm"
+              className="bg-background hover:bg-accent text-foreground border-2 border-indigo-300 dark:border-indigo-700 shadow-sm"
             >
               {isDissolvingCollaboration ? "Rimozione..." : "Conferma Rimozione"}
             </AlertDialogAction>

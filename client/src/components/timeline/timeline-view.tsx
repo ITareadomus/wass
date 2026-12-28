@@ -134,8 +134,12 @@ interface Cleaner {
   active: boolean;
   ranking: number;
   counter_hours: number;
+  monthly_hours?: number;
   counter_days: number;
   weekly_hours?: number;
+  weekly_days?: number;
+  monthly_days?: number;
+  last_worked_date?: string | null;
   available: boolean;
   contract_type: string;
   preferred_customers: number[];
@@ -144,6 +148,13 @@ interface Cleaner {
   end_time?: string | null;
   show_plus_one?: boolean;
   triade?: CleanerTriadeLevel | null;
+}
+
+function formatCleanerWorkedDate(value?: string | null): string {
+  if (!value) return "";
+  const match = String(value).trim().match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (!match) return String(value);
+  return `${match[3]}/${match[2]}/${match[1]}`;
 }
 
 const DEFAULT_TIMELINE_START_MINUTES = 10 * 60;
@@ -4660,9 +4671,57 @@ const buildBracePath = (x1: number, x2: number, yTop = 4, yBottom = 20) => {
                   </div>
                 )}
 
-                {/* Giorni lavorati (2/4) */}
+                {/* Giorni lavorati questa settimana (2/4) */}
                 <div className="col-span-2">
-                  <p className="text-sm font-semibold text-gray-800 dark:text-muted-foreground mb-1">Giorni lavorati</p>
+                  <p className="text-sm font-semibold text-gray-800 dark:text-muted-foreground mb-1">
+                    Giorni lavorati questa settimana
+                  </p>
+                  <Input
+                    value={String(selectedCleaner.weekly_days ?? 0)}
+                    readOnly
+                    className={displayInputClass}
+                  />
+                </div>
+
+                {/* Giorni lavorati questo mese (2/4) */}
+                <div className="col-span-2">
+                  <p className="text-sm font-semibold text-gray-800 dark:text-muted-foreground mb-1">
+                    Giorni lavorati questo mese
+                  </p>
+                  <Input
+                    value={String(selectedCleaner.monthly_days ?? 0)}
+                    readOnly
+                    className={displayInputClass}
+                  />
+                </div>
+
+                {/* Ore lavorate questa settimana (2/4) */}
+                <div className="col-span-2">
+                  <p className="text-sm font-semibold text-gray-800 dark:text-muted-foreground mb-1">
+                    Ore lavorate questa settimana
+                  </p>
+                  <Input
+                    value={Number(selectedCleaner.counter_hours || 0).toFixed(2)}
+                    readOnly
+                    className={displayInputClass}
+                  />
+                </div>
+
+                {/* Ore lavorate questo mese (2/4) */}
+                <div className="col-span-2">
+                  <p className="text-sm font-semibold text-gray-800 dark:text-muted-foreground mb-1">
+                    Ore lavorate questo mese
+                  </p>
+                  <Input
+                    value={Number(selectedCleaner.monthly_hours || 0).toFixed(2)}
+                    readOnly
+                    className={displayInputClass}
+                  />
+                </div>
+
+                {/* Giorni consecutivi (2/4) */}
+                <div className="col-span-2">
+                  <p className="text-sm font-semibold text-gray-800 dark:text-muted-foreground mb-1">Giorni consecutivi</p>
                   <div className={cn("flex items-center h-9 min-h-9", displayInputClass)}>
                     <span className="text-sm tabular-nums">
                       {selectedCleaner.counter_days ?? ""}
@@ -4682,13 +4741,13 @@ const buildBracePath = (x1: number, x2: number, yTop = 4, yBottom = 20) => {
                   </div>
                 </div>
 
-                {/* Ore lavorate (2/4) */}
+                {/* Ultimo giorno lavorato (2/4) */}
                 <div className="col-span-2">
                   <p className="text-sm font-semibold text-gray-800 dark:text-muted-foreground mb-1">
-                    Ore lavorate questa settimana
+                    Ultimo giorno lavorato
                   </p>
                   <Input
-                    value={String(selectedCleaner.counter_hours ?? "")}
+                    value={formatCleanerWorkedDate(selectedCleaner.last_worked_date)}
                     readOnly
                     className={displayInputClass}
                   />

@@ -10,6 +10,7 @@ import {
   Download,
   Lock,
   RotateCcw,
+  Users,
   Search,
   Upload,
 } from "lucide-react";
@@ -161,7 +162,9 @@ function ApartmentCard({
         ) : null}
         {apartment.premium ? <Badge className="h-4 px-1 text-[10px]">Premium</Badge> : null}
         {apartment.collaborator_ids.length > 1 ? (
-          <Badge className="h-4 bg-purple-500 px-1 text-[10px]">👥</Badge>
+          <Badge className="h-4 bg-indigo-500 px-1 text-[10px] flex items-center text-white" title="Collaborazione">
+            <Users className="h-2.5 w-2.5 text-white" strokeWidth={2.5} aria-hidden />
+          </Badge>
         ) : null}
       </div>
       <span className="text-[10px] font-semibold opacity-80">

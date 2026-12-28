@@ -444,6 +444,7 @@ export async function loadSelectedCleaners(
           available: c?.available !== false,
           ranking: c?.ranking || 0,
           counter_hours: c?.counter_hours || 0,
+          monthly_hours: c?.monthly_hours || 0,
           counter_days: c?.counter_days || 0,
           contract_type: c?.contract_type || null,
           preferred_customers: c?.preferred_customers || [],

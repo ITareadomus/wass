@@ -230,7 +230,7 @@ export function CleanerSelectorDialog({
         {/* Header fisso */}
         <DialogHeader className="flex-shrink-0">
           <DialogTitle className="flex items-center gap-2">
-            <Users className="w-5 h-5 text-purple-600" />
+            <Users className="w-5 h-5 text-indigo-600" />
             {title}
           </DialogTitle>
           <DialogDescription>{description}</DialogDescription>
@@ -248,7 +248,7 @@ export function CleanerSelectorDialog({
         <div className="flex-1 overflow-y-auto min-h-0 space-y-4 mt-4">
           {isLoadingCleaners ? (
             <div className="flex min-h-[min(45vh,240px)] flex-col items-center justify-center gap-3 py-8">
-              <RefreshCw className="h-6 w-6 animate-spin text-purple-600" />
+              <RefreshCw className="h-6 w-6 animate-spin text-indigo-600" />
               <p className="text-muted-foreground text-center">Caricamento cleaners...</p>
             </div>
           ) : convocatiCleaners.length === 0 && nonConvocatiCleaners.length === 0 ? (
@@ -277,9 +277,9 @@ export function CleanerSelectorDialog({
                           className={cn(
                             "flex items-center justify-between p-3 border rounded-lg cursor-pointer transition-colors",
                             isSelected
-                              ? "bg-purple-100 dark:bg-purple-900/30 border-purple-300 dark:border-purple-700"
+                              ? "bg-indigo-100 dark:bg-indigo-900/30 border-indigo-300 dark:border-indigo-700"
                               : "hover:bg-accent",
-                            isPreselected && "ring-1 ring-purple-300 dark:ring-purple-700",
+                            isPreselected && "ring-1 ring-indigo-300 dark:ring-indigo-700",
                             !cleaner.available && "opacity-70"
                           )}
                         >
@@ -293,7 +293,7 @@ export function CleanerSelectorDialog({
                               <p className="font-semibold">
                                 {displayName}
                                 {isPreselected && (
-                                  <span className="ml-2 text-xs font-semibold text-purple-600 dark:text-purple-400">(già selezionato)</span>
+                                  <span className="ml-2 text-xs font-semibold text-indigo-600 dark:text-indigo-400">(già selezionato)</span>
                                 )}
                               </p>
                               <p className="text-sm text-muted-foreground">
@@ -353,9 +353,9 @@ export function CleanerSelectorDialog({
                           className={cn(
                             "flex items-center justify-between p-3 border rounded-lg cursor-pointer transition-colors",
                             isSelected
-                              ? "bg-purple-100 dark:bg-purple-900/30 border-purple-300 dark:border-purple-700"
+                              ? "bg-indigo-100 dark:bg-indigo-900/30 border-indigo-300 dark:border-indigo-700"
                               : "hover:bg-accent",
-                            isPreselected && "ring-1 ring-purple-300 dark:ring-purple-700",
+                            isPreselected && "ring-1 ring-indigo-300 dark:ring-indigo-700",
                             !cleaner.available && "opacity-70"
                           )}
                         >
@@ -369,7 +369,7 @@ export function CleanerSelectorDialog({
                               <p className="font-semibold">
                                 {displayName}
                                 {isPreselected && (
-                                  <span className="ml-2 text-xs font-semibold text-purple-600 dark:text-purple-400">(già selezionato)</span>
+                                  <span className="ml-2 text-xs font-semibold text-indigo-600 dark:text-indigo-400">(già selezionato)</span>
                                 )}
                               </p>
                               <p className="text-sm text-muted-foreground">
@@ -415,19 +415,19 @@ export function CleanerSelectorDialog({
         {/* Footer fisso: preview + bottoni */}
         <div className="flex-shrink-0 border-t pt-4 mt-4 space-y-4">
           {newlySelectedIds.length > 0 && baseCleaningTime > 0 && previewDuration && (
-            <div className="p-3 bg-purple-50 dark:bg-purple-900/20 rounded-lg border border-purple-200 dark:border-purple-800">
-              <p className="text-sm font-semibold text-purple-700 dark:text-purple-300 flex items-center gap-2">
+            <div className="p-3 bg-indigo-50 dark:bg-indigo-900/20 rounded-lg border border-indigo-200 dark:border-indigo-800">
+              <p className="text-sm font-semibold text-indigo-700 dark:text-indigo-300 flex items-center gap-2">
                 <Users className="w-4 h-4" />
                 Preview durata:
               </p>
-              <p className="text-sm text-purple-600 dark:text-purple-400 font-bold mt-1">
+              <p className="text-sm text-indigo-600 dark:text-indigo-400 font-bold mt-1">
                 {previewDuration.duration} ore per cleaner
               </p>
-              <p className="text-xs text-purple-500 dark:text-purple-500">
+              <p className="text-xs text-indigo-500 dark:text-indigo-500">
                 ({previewDuration.totalCollaborators} collaborator{previewDuration.totalCollaborators > 1 ? "i" : "e"} totali)
               </p>
               {existingCollaboratorCount > 0 && (
-                <p className="text-xs text-purple-400 dark:text-purple-600 mt-1 italic">
+                <p className="text-xs text-indigo-400 dark:text-indigo-600 mt-1 italic">
                   ({existingCollaboratorCount} esistenti + {newlySelectedIds.length} nuov{newlySelectedIds.length > 1 ? "i" : "o"})
                 </p>
               )}
@@ -435,14 +435,14 @@ export function CleanerSelectorDialog({
           )}
 
           <div className="flex justify-end gap-2">
-            <Button variant="outline" onClick={onClose} className="border-2 border-purple-300 dark:border-purple-700">
+            <Button variant="outline" onClick={onClose} className="border-2 border-indigo-300 dark:border-indigo-700">
               Annulla
             </Button>
             <Button
               variant="outline"
               onClick={handleConfirm}
               disabled={newlySelectedIds.length === 0 || isLoading}
-              className="border-2 border-purple-300 dark:border-purple-700 hover:bg-purple-50 dark:hover:bg-purple-900/20"
+              className="border-2 border-indigo-300 dark:border-indigo-700 hover:bg-indigo-50 dark:hover:bg-indigo-900/20"
             >
               {isLoading ? (
                 <>

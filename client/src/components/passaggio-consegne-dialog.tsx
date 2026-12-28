@@ -1298,14 +1298,38 @@ function structureDetail(row: ActiveStructure): string {
   return [row.address, row.alias].map((part) => String(part ?? "").trim()).filter(Boolean).join(" — ");
 }
 
+function structureAddress(row: ActiveStructure): string {
+  return String(row.address ?? "").trim();
+}
+
+function streetWithoutAlias(street: string, structures: ActiveStructure[], code?: string | null): string {
+  const trimmed = street.trim();
+  if (!trimmed) return "";
+  const needle = code?.trim().toLowerCase() ?? "";
+  const matched = needle
+    ? structures.find((row) => row.logisticCode.trim().toLowerCase() === needle)
+    : undefined;
+  const rows = matched ? [matched] : structures;
+  const lower = trimmed.toLocaleLowerCase("it");
+  for (const row of rows) {
+    const alias = String(row.alias ?? "").trim();
+    if (!alias) continue;
+    for (const separator of [" — ", " – ", " - "]) {
+      const suffix = `${separator}${alias}`;
+      if (!lower.endsWith(suffix.toLocaleLowerCase("it"))) continue;
+      const without = trimmed.slice(0, trimmed.length - suffix.length).trim();
+      if (without) return without;
+    }
+  }
+  return trimmed;
+}
+
 function AdamCodeField({
   value,
   onCodice,
-  addressOnly = false,
 }: {
   value: string;
   onCodice: (codice: string, via: string | null, customerName: string | null) => void;
-  addressOnly?: boolean;
 }) {
   const structures = useContext(ActiveStructuresContext);
   const host = useContext(ListHostContext);
@@ -1329,7 +1353,7 @@ function AdamCodeField({
 
   const apply = (codice: string) => {
     const match = structures.find((row) => row.logisticCode.toLowerCase() === codice.trim().toLowerCase());
-    const detail = match ? (addressOnly ? match.address.trim() : structureDetail(match)) : null;
+    const detail = match ? structureAddress(match) : null;
     const customerName = match?.customerName?.trim() || null;
     onCodice(codice, match ? detail : null, customerName);
   };
@@ -1421,6 +1445,9 @@ function AdamCodeField({
                   {structureDetail(row) ? (
                     <span className="text-xs text-muted-foreground">{structureDetail(row)}</span>
                   ) : null}
+                  {row.customerName?.trim() ? (
+                    <span className="text-xs text-muted-foreground">{row.customerName.trim()}</span>
+                  ) : null}
                 </button>
               </li>
             ))}
@@ -1446,6 +1473,165 @@ function AdamCodeField({
           const codice = event.target.value;
           setDraft(codice);
           apply(codice);
+          setOpenList(true);
+        }}
+        onFocus={() => {
+          editingRef.current = true;
+          setOpenList(true);
+        }}
+        onBlur={() => {
+          editingRef.current = false;
+        }}
+        onPointerDown={() => setOpenList(true)}
+      />
+      {list}
+    </div>
+  );
+}
+
+function normalizeStreetQuery(value: string): string {
+  return value.toLocaleLowerCase("it").replace(/[.,]/g, " ").replace(/\s+/g, " ").trim();
+}
+
+function StreetField({
+  value,
+  onStreet,
+  onPick,
+}: {
+  value: string;
+  onStreet: (via: string) => void;
+  onPick: (via: string, codice: string, customerName: string | null) => void;
+}) {
+  const structures = useContext(ActiveStructuresContext);
+  const host = useContext(ListHostContext);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const listRef = useRef<HTMLUListElement>(null);
+  const editingRef = useRef(false);
+  const [draft, setDraft] = useState(value);
+  const [openList, setOpenList] = useState(false);
+  const [box, setBox] = useState<{ top: number; bottom: number; left: number; width: number; openUp: boolean } | null>(null);
+  const query = normalizeStreetQuery(draft);
+  const suggestions = useMemo(() => {
+    if (!query) return [];
+    return structures
+      .filter((row) => normalizeStreetQuery(row.address).includes(query) || normalizeStreetQuery(structureDetail(row)).includes(query))
+      .slice(0, 20);
+  }, [structures, query]);
+
+  useEffect(() => {
+    if (!editingRef.current) setDraft(value);
+  }, [value]);
+
+  useEffect(() => {
+    if (!openList || !host) return;
+    const place = () => {
+      const element = inputRef.current;
+      if (!element) return;
+      const hostRect = host.getBoundingClientRect();
+      const rect = element.getBoundingClientRect();
+      const spaceBelow = hostRect.bottom - rect.bottom;
+      const next = {
+        top: rect.bottom - hostRect.top + 4,
+        bottom: hostRect.bottom - rect.top + 4,
+        left: Math.max(8, rect.left - hostRect.left),
+        width: Math.max(rect.width, 280),
+        openUp: spaceBelow < 200 && rect.top - hostRect.top > spaceBelow,
+      };
+      setBox((current) =>
+        current &&
+        current.top === next.top &&
+        current.bottom === next.bottom &&
+        current.left === next.left &&
+        current.width === next.width &&
+        current.openUp === next.openUp
+          ? current
+          : next
+      );
+    };
+    place();
+    const onScroll = (event: Event) => {
+      if (event.target === listRef.current) return;
+      place();
+    };
+    host.addEventListener("scroll", onScroll, true);
+    window.addEventListener("resize", place);
+    return () => {
+      host.removeEventListener("scroll", onScroll, true);
+      window.removeEventListener("resize", place);
+    };
+  }, [openList, host, query]);
+
+  useEffect(() => {
+    if (!openList) return;
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target;
+      if (!(target instanceof Node)) return;
+      if (inputRef.current?.contains(target) || listRef.current?.contains(target)) return;
+      setOpenList(false);
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    return () => document.removeEventListener("pointerdown", onPointerDown);
+  }, [openList]);
+
+  const list =
+    openList && suggestions.length > 0 && box && host
+      ? createPortal(
+          <ul
+            ref={listRef}
+            data-street-list=""
+            data-viewer-allow=""
+            style={{
+              position: "absolute",
+              left: box.left,
+              width: box.width,
+              top: box.openUp ? undefined : box.top,
+              bottom: box.openUp ? box.bottom : undefined,
+              zIndex: 40,
+              maxHeight: 256,
+              overflowY: "auto",
+            }}
+            className="overscroll-contain rounded-md border bg-popover p-1 shadow-lg"
+            onWheel={(event) => event.stopPropagation()}
+          >
+            {suggestions.map((row) => (
+              <li key={row.logisticCode}>
+                <button
+                  type="button"
+                  className="flex w-full flex-col items-start rounded px-2 py-1.5 text-left hover:bg-muted"
+                  onMouseDown={(event) => {
+                    event.preventDefault();
+                    const via = structureAddress(row);
+                    setDraft(via);
+                    onPick(via, row.logisticCode, row.customerName?.trim() || null);
+                    setOpenList(false);
+                  }}
+                >
+                  <span className="text-sm font-medium">
+                    {row.logisticCode}
+                    {row.customerName?.trim() ? ` · ${row.customerName.trim()}` : ""}
+                  </span>
+                  {structureDetail(row) ? (
+                    <span className="text-xs text-muted-foreground">{structureDetail(row)}</span>
+                  ) : null}
+                </button>
+              </li>
+            ))}
+          </ul>,
+          host
+        )
+      : null;
+
+  return (
+    <div>
+      <Input
+        ref={inputRef}
+        value={draft}
+        className={cn(fieldClass, "h-8 px-2")}
+        autoComplete="off"
+        onChange={(event) => {
+          const via = event.target.value;
+          setDraft(via);
+          onStreet(via);
           setOpenList(true);
         }}
         onFocus={() => {
@@ -1980,7 +2166,7 @@ export function NoteOperativeDockSlot({ alignTop = false }: { alignTop?: boolean
   );
 }
 
-function readEntry(category: HandoverCategory, entry: HandoverEntry, packages: MaterialPackage[] = []) {
+function readEntry(category: HandoverCategory, entry: HandoverEntry, packages: MaterialPackage[] = [], structures: ActiveStructure[] = []) {
   const visible = category.fields.filter((field) => isFieldVisible(field, entry, category.fields));
   const textOf = (field: HandoverField) => (entry.values[String(field.id)] ?? "").trim();
   const choiceField = visible.find((field) => field.kind === "choice");
@@ -2011,7 +2197,7 @@ function readEntry(category: HandoverCategory, entry: HandoverEntry, packages: M
   return {
     choice,
     code: codeField ? textOf(codeField) || null : null,
-    street: streetField ? textOf(streetField) || null : null,
+    street: streetField ? streetWithoutAlias(textOf(streetField), structures, codeField ? textOf(codeField) : null) || null : null,
     time: timeField ? textOf(timeField) || null : null,
     billing,
     reasons: visible
@@ -2612,7 +2798,6 @@ function SuspendedReadSection({
                       <td className="px-2 py-1.5">
                         {editing ? (
                           <AdamCodeField
-                            addressOnly
                             value={note.adamCode}
                             onCodice={(codice, via, customerName) => onChange?.(note.key, {
                               ...note,
@@ -2627,10 +2812,15 @@ function SuspendedReadSection({
                       </td>
                       <td className="whitespace-normal break-words px-2 py-1.5 align-top">
                         {editing ? (
-                          <Input
-                            className={cn(fieldClass, "h-8 px-2")}
+                          <StreetField
                             value={note.addressClient}
-                            onChange={(event) => onChange?.(note.key, { ...note, addressClient: event.target.value })}
+                            onStreet={(addressClient) => onChange?.(note.key, { ...note, addressClient })}
+                            onPick={(addressClient, adamCode, customerName) => onChange?.(note.key, {
+                              ...note,
+                              addressClient,
+                              adamCode,
+                              customerName: customerName ?? note.customerName,
+                            })}
                           />
                         ) : (
                           note.addressClient.trim() || "—"
@@ -3058,10 +3248,11 @@ function operativeEntryMatchesSearch(
   entry: HandoverEntry,
   packages: MaterialPackage[],
   search: string,
+  structures: ActiveStructure[] = [],
 ): boolean {
   const query = search.trim().toLocaleLowerCase("it");
   if (!query) return true;
-  const bits = readEntry(category, entry, packages);
+  const bits = readEntry(category, entry, packages, structures);
   const blob = [
     category.name,
     entry.customerName,
@@ -3169,7 +3360,7 @@ function OperativeCategoryTable({
       ) : compact ? (
         <ul>
           {entries.map((entry) => {
-            const bits = readEntry(category, entry, packages);
+            const bits = readEntry(category, entry, packages, structures);
             const closed = openKey !== entry.key;
             const clock = bits.time ? bits.time.replace(/^0(\d:)/, "$1") : null;
             const premium = bits.code ? premiumByCode.has(bits.code.trim().toLowerCase()) : false;
@@ -3302,10 +3493,18 @@ function OperativeCategoryTable({
                     </div>
                     {hasStreet ? (
                       editing && streetField ? (
-                        <Input
-                          className={cn(fieldClass, "h-8 px-2")}
-                          value={entry.values[String(streetField.id)] ?? ""}
-                          onChange={(event) => setValue(entry, streetField.id, event.target.value)}
+                        <StreetField
+                          value={streetWithoutAlias(entry.values[String(streetField.id)] ?? "", structures, bits.code)}
+                          onStreet={(via) => setValue(entry, streetField.id, via)}
+                          onPick={(via, codice, customerName) => {
+                            const values = { ...entry.values, [String(streetField.id)]: via };
+                            if (codeField) values[String(codeField.id)] = codice;
+                            onEntry?.(entry.key, {
+                              ...entry,
+                              values,
+                              customerName: customerName ?? entry.customerName,
+                            });
+                          }}
                         />
                       ) : (
                         <p className="text-sm leading-5 text-foreground/90">{bits.street || "—"}</p>
@@ -3434,7 +3633,7 @@ function OperativeCategoryTable({
             </thead>
             <tbody>
               {entries.map((entry) => {
-                const bits = readEntry(category, entry, packages);
+                const bits = readEntry(category, entry, packages, structures);
                 const closed = openKey !== entry.key;
                 const clock = bits.time ? bits.time.replace(/^0(\d:)/, "$1") : null;
                 const premium = bits.code ? premiumByCode.has(bits.code.trim().toLowerCase()) : false;
@@ -3515,10 +3714,18 @@ function OperativeCategoryTable({
                       {hasStreet ? (
                         <td className="whitespace-normal break-words px-2 py-1.5 align-top" onClick={(event) => editing && event.stopPropagation()}>
                           {editing && streetField ? (
-                            <Input
-                              className={cn(fieldClass, "h-8 px-2")}
-                              value={entry.values[String(streetField.id)] ?? ""}
-                              onChange={(event) => setValue(entry, streetField.id, event.target.value)}
+                            <StreetField
+                              value={streetWithoutAlias(entry.values[String(streetField.id)] ?? "", structures, bits.code)}
+                              onStreet={(via) => setValue(entry, streetField.id, via)}
+                              onPick={(via, codice, customerName) => {
+                                const values = { ...entry.values, [String(streetField.id)]: via };
+                                if (codeField) values[String(codeField.id)] = codice;
+                                onEntry?.(entry.key, {
+                                  ...entry,
+                                  values,
+                                  customerName: customerName ?? entry.customerName,
+                                });
+                              }}
                             />
                           ) : (
                             bits.street || "—"
@@ -3724,6 +3931,7 @@ function ReadSheet({
   onSuspendedDone?: (key: string, done: boolean) => void;
 }) {
   const compact = useCompactNotes();
+  const structures = useContext(ActiveStructuresContext);
   const [search, setSearch] = useState("");
   const filledSections = withNotesLast(
     doc.categories.map((category) => ({
@@ -3732,7 +3940,7 @@ function ReadSheet({
       entries: groupFlow(
         category.name,
         category.entries
-          .map((entry) => ({ entry, bits: readEntry(category, entry, doc.packages) }))
+          .map((entry) => ({ entry, bits: readEntry(category, entry, doc.packages, structures) }))
           .filter((item) => entryHasContent(item.bits, item.entry.customerName)),
       ),
     })),
@@ -3740,7 +3948,7 @@ function ReadSheet({
   const sections = filledSections
     .map((section) => ({
       ...section,
-      entries: section.entries.filter((item) => operativeEntryMatchesSearch(section.category, item.entry, doc.packages, search)),
+      entries: section.entries.filter((item) => operativeEntryMatchesSearch(section.category, item.entry, doc.packages, search, structures)),
     }))
     .filter((section) => section.entries.length > 0);
 
@@ -4014,27 +4222,41 @@ function stampNoticeIds(local: HandoverNotice[], server: HandoverNotice[] | unde
   });
 }
 
-function toPayload(doc: HandoverDoc) {
+function toPayload(doc: HandoverDoc, structures: ActiveStructure[] = []) {
   return {
     date: doc.date,
-    suspendedNotes: (doc.suspendedNotes ?? []).filter(suspendedHasContent).map(suspendedPayload),
-    suspendedHistory: (doc.suspendedHistory ?? []).filter(suspendedHasContent).map(suspendedPayload),
+    suspendedNotes: (doc.suspendedNotes ?? []).filter(suspendedHasContent).map((note) => ({
+      ...suspendedPayload(note),
+      addressClient: streetWithoutAlias(note.addressClient, structures, note.adamCode),
+    })),
+    suspendedHistory: (doc.suspendedHistory ?? []).filter(suspendedHasContent).map((note) => ({
+      ...suspendedPayload(note),
+      addressClient: streetWithoutAlias(note.addressClient, structures, note.adamCode),
+    })),
     notices: (doc.notices ?? []).filter(noticeHasContent).map(noticePayload),
     categories: doc.categories.map((category) => ({
       id: category.id,
-      entries: category.entries.map((entry) => ({
-        customerName: entry.customerName,
-        values: Object.fromEntries(
-          category.fields
-            .filter((field) => field.kind !== "materials" && isFieldVisible(field, entry, category.fields))
-            .map((field) => [String(field.id), entry.values[String(field.id)] ?? ""] as const)
-            .filter(([, value]) => value.trim() !== ""),
-        ),
-        materials: entry.materials.filter((line) => {
-          const field = category.fields.find((item) => item.id === line.fieldId);
-          return Boolean(field && field.kind === "materials" && isFieldVisible(field, entry, category.fields) && line.quantity >= 1 && line.name.trim());
-        }),
-      })),
+      entries: category.entries.map((entry) => {
+        const codeField = category.fields.find((field) => field.kind === "adam_code");
+        const code = codeField ? entry.values[String(codeField.id)] ?? "" : "";
+        return {
+          customerName: entry.customerName,
+          values: Object.fromEntries(
+            category.fields
+              .filter((field) => field.kind !== "materials" && isFieldVisible(field, entry, category.fields))
+              .map((field) => {
+                const raw = entry.values[String(field.id)] ?? "";
+                const value = field.kind === "street" ? streetWithoutAlias(raw, structures, code) : raw;
+                return [String(field.id), value] as const;
+              })
+              .filter(([, value]) => value.trim() !== ""),
+          ),
+          materials: entry.materials.filter((line) => {
+            const field = category.fields.find((item) => item.id === line.fieldId);
+            return Boolean(field && field.kind === "materials" && isFieldVisible(field, entry, category.fields) && line.quantity >= 1 && line.name.trim());
+          }),
+        };
+      }),
     })),
   };
 }
@@ -4073,6 +4295,7 @@ function EntryFields({
   onUpdatePackage?: (packageId: number, name: string, items: { materialId: number; quantity: number }[]) => Promise<void>;
   onRemovePackage?: (packageId: number) => void;
 }) {
+  const structures = useContext(ActiveStructuresContext);
   const setValue = (fieldId: number, value: string) => {
     onEntry({ ...entry, values: { ...entry.values, [String(fieldId)]: value } });
   };
@@ -4080,7 +4303,11 @@ function EntryFields({
   return (
     <>
       {category.fields.filter((field) => isFieldVisible(field, entry, category.fields)).map((field) => {
-        const value = entry.values[String(field.id)] ?? "";
+        const raw = entry.values[String(field.id)] ?? "";
+        const codeField = category.fields.find((item) => item.kind === "adam_code");
+        const value = field.kind === "street"
+          ? streetWithoutAlias(raw, structures, codeField ? entry.values[String(codeField.id)] ?? "" : "")
+          : raw;
         const className = wide(field.kind) ? "sm:col-span-2" : undefined;
         if (field.kind === "adam_code") {
           return (
@@ -4099,7 +4326,26 @@ function EntryFields({
             </Field>
           );
         }
-        if (field.kind === "street" || field.kind === "text") {
+        if (field.kind === "street") {
+          return (
+            <Field key={field.id} label={field.label} className={className}>
+              <StreetField
+                value={value}
+                onStreet={(via) => setValue(field.id, via)}
+                onPick={(via, codice, customerName) => {
+                  const values = { ...entry.values, [String(field.id)]: via };
+                  if (codeField) values[String(codeField.id)] = codice;
+                  onEntry({
+                    ...entry,
+                    values,
+                    customerName: customerName ?? entry.customerName,
+                  });
+                }}
+              />
+            </Field>
+          );
+        }
+        if (field.kind === "text") {
           return (
             <Field key={field.id} label={field.label} className={className}>
               <Input className={fieldClass} value={value} onChange={(event) => setValue(field.id, event.target.value)} />
@@ -4341,7 +4587,7 @@ function PassaggioConsegneDialog({
   const persist = async (snapshot: HandoverDoc, gen?: number): Promise<boolean> => {
     setStatus("saving");
     try {
-      const response = await apiRequest("PUT", "/api/handover", toPayload(snapshot));
+      const response = await apiRequest("PUT", "/api/handover", toPayload(snapshot, structures));
       const body = (await response.json()) as {
         materials?: CatalogMaterial[];
         suspendedNotes?: HandoverSuspendedNote[];
@@ -5189,8 +5435,8 @@ function PassaggioConsegneDialog({
                     {globals.map((category) => {
                       const choice = category.fields.find((field) => field.kind === "choice" && field.options.length > 0);
                       const entries = category.entries.filter((entry) => {
-                        if (!entryHasContent(readEntry(category, entry, doc.packages), entry.customerName)) return true;
-                        return operativeEntryMatchesSearch(category, entry, doc.packages, operativeSearch);
+                        if (!entryHasContent(readEntry(category, entry, doc.packages, structures), entry.customerName)) return true;
+                        return operativeEntryMatchesSearch(category, entry, doc.packages, operativeSearch, structures);
                       });
                       return (
                         <OperativeCategoryTable
@@ -5238,8 +5484,8 @@ function PassaggioConsegneDialog({
                         <div className="space-y-3 border-t p-3">
                           {custom.map((category) => {
                             const entries = category.entries.filter((entry) => {
-                              if (!entryHasContent(readEntry(category, entry, doc.packages), entry.customerName)) return true;
-                              return operativeEntryMatchesSearch(category, entry, doc.packages, operativeSearch);
+                              if (!entryHasContent(readEntry(category, entry, doc.packages, structures), entry.customerName)) return true;
+                              return operativeEntryMatchesSearch(category, entry, doc.packages, operativeSearch, structures);
                             });
                             return (
                               <div key={category.id} className="space-y-2">
@@ -5275,8 +5521,8 @@ function PassaggioConsegneDialog({
                     </section>
                     {notes.map((category) => {
                       const entries = category.entries.filter((entry) => {
-                        if (!entryHasContent(readEntry(category, entry, doc.packages), entry.customerName)) return true;
-                        return operativeEntryMatchesSearch(category, entry, doc.packages, operativeSearch);
+                        if (!entryHasContent(readEntry(category, entry, doc.packages, structures), entry.customerName)) return true;
+                        return operativeEntryMatchesSearch(category, entry, doc.packages, operativeSearch, structures);
                       });
                       return (
                         <OperativeCategoryTable
