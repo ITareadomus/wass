@@ -3394,7 +3394,7 @@ export class PgDailyAssignmentsService {
   }
 
   /**
-   * Codici ADAM scritti in Note Operative → Task Annullati / Task doppi: lock automatico su tutti i task
+   * Codici ADAM scritti in Note Operative → Task Annullati: lock automatico su tutti i task
    * della giornata con quel codice, comunque sia stata inserita la voce.
    * Uno sblocco manuale resta, perché il lock si inserisce solo se la riga non esiste.
    */

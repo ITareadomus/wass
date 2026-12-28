@@ -579,7 +579,7 @@ export default function GenerateAssignments() {
           return { ...task, locked: true, locked_reason: reasons[String(id)] || reasons[id as unknown as string] || "Task Annullati" };
         }
         const reason = (task as { locked_reason?: string | null }).locked_reason;
-        if (released.has(id) && (reason === "Task Annullati" || reason === "Task doppi")) {
+        if (released.has(id) && reason === "Task Annullati") {
           return { ...task, locked: false, locked_reason: null };
         }
         return task;

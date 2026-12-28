@@ -1070,44 +1070,41 @@ const valueFieldClass = (editable: boolean, manual: boolean) =>
   const [noteMenu, setNoteMenu] = useState<{ x: number; y: number } | null>(null);
   const [noteMenuBusy, setNoteMenuBusy] = useState(false);
 
+  const isLockReadOnly = (lockTask: any) =>
+    isReadOnly ||
+    resolvePreAssignedModeFromTask(lockTask) === "readonly" ||
+    Boolean(lockTask.is_finished ?? lockTask.isFinished);
+
+  /** Salva il blocco di un task: usata dal tasto blocca e dal tasto destro → Task doppi. Lancia un errore se non riesce. */
+  const saveTaskLock = async (lockTask: any, locked: boolean, reason: string) => {
+    const response = await fetch("/api/lock-task", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(withMutationScope({
+        task_id: lockTask.task_id || lockTask.id,
+        logistic_code: lockTask.name ?? lockTask.logistic_code,
+        locked,
+        locked_reason: reason,
+        date: effectiveWorkDate,
+      }, operationsScope)),
+    });
+    if (!response.ok) {
+      const errData = await response.json().catch(() => ({} as { message?: string }));
+      throw new Error(errData.message || "Impossibile modificare lo stato del blocco");
+    }
+  };
+
   // Handler per toggle blocco task (opera sulla task attualmente mostrata nel dialog)
   const handleToggleLock = async (e: React.MouseEvent) => {
     e.stopPropagation();
     const lockTask = displayTaskRef.current ?? task;
-    const lockTaskReadOnly =
-      isReadOnly ||
-      resolvePreAssignedModeFromTask(lockTask) === "readonly" ||
-      Boolean((lockTask as any).is_finished ?? (lockTask as any).isFinished);
-    if (lockTaskReadOnly) return;
+    if (isLockReadOnly(lockTask)) return;
 
     const newLocked = !dialogIsLockedRef.current;
     const newReason = newLocked ? dialogLockedReasonRef.current : "";
 
-    const selectedWorkDate = effectiveWorkDate;
-    const taskId = (lockTask as any).task_id || lockTask.id;
-
     try {
-      const response = await fetch("/api/lock-task", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(withMutationScope({
-          task_id: taskId,
-          logistic_code: lockTask.name ?? (lockTask as any).logistic_code,
-          locked: newLocked,
-          locked_reason: newReason,
-          date: selectedWorkDate,
-        }, operationsScope)),
-      });
-
-      if (!response.ok) {
-        const errData = await response.json().catch(() => ({} as { message?: string }));
-        toast({
-          title: "Errore",
-          description: errData.message || "Impossibile modificare lo stato del blocco",
-          variant: "destructive",
-        });
-        return;
-      }
+      await saveTaskLock(lockTask, newLocked, newReason);
 
       setDialogIsLocked(newLocked);
       setDialogLockTaskKey(dialogTaskKeyRef.current || getTaskKey(lockTask));
@@ -1136,7 +1133,7 @@ const valueFieldClass = (editable: boolean, manual: boolean) =>
       console.error("Errore nel blocco task:", error);
       toast({
         title: "Errore",
-        description: "Impossibile modificare lo stato del blocco",
+        description: error instanceof Error ? error.message : "Impossibile modificare lo stato del blocco",
         variant: "destructive",
       });
     }
@@ -1434,8 +1431,38 @@ const valueFieldClass = (editable: boolean, manual: boolean) =>
       }];
     });
   }, [noteDoc.data]);
-  const insertNoteOperative = async (categoryId: number, optionId: number | null) => {
+  /** Blocca il task cliccato come farebbe il tasto blocca. Ritorna il motivo se non è stato possibile. */
+  const lockDuplicateTask = async (): Promise<string | null> => {
+    if (isLocked) return null;
+    if (isLockReadOnly(task)) return "il task è in sola lettura";
+    try {
+      await saveTaskLock(task, true, "Task doppi");
+      setIsLocked(true);
+      setLockedReason("Task doppi");
+      return null;
+    } catch (error) {
+      console.error("Errore nel blocco task doppio:", error);
+      return error instanceof Error ? error.message : "errore nel blocco";
+    }
+  };
+  const pickNoteCategory = async (categoryId: number, optionId: number | null) => {
     if (!effectiveWorkDate || !noteCode || noteMenuBusy) return;
+    const categoryName = noteQuickCategories.find((category) => category.id === categoryId)?.name ?? "";
+    if (!/dopp|duplic/i.test(categoryName)) {
+      await insertNoteOperative(categoryId, optionId);
+      return;
+    }
+    // Due operazioni indipendenti: se una fallisce, l'altra resta valida.
+    setNoteMenuBusy(true);
+    const lockError = await lockDuplicateTask();
+    await insertNoteOperative(categoryId, optionId);
+    if (lockError) {
+      toast({ title: `${noteCode} non bloccato`, description: lockError, variant: "destructive" });
+    } else if ((window as any).reloadAllTasks) {
+      await (window as any).reloadAllTasks();
+    }
+  };
+  const insertNoteOperative = async (categoryId: number, optionId: number | null) => {
     setNoteMenuBusy(true);
     try {
       const response = await fetch("/api/handover/quick-entry", {
@@ -4615,7 +4642,7 @@ const valueFieldClass = (editable: boolean, manual: boolean) =>
             if (!noteMenuBusy) setNoteMenu(null);
           }}
           onPick={(categoryId, optionId) => {
-            void insertNoteOperative(categoryId, optionId);
+            void pickNoteCategory(categoryId, optionId);
           }}
         />
       ) : null}

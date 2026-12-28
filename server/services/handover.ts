@@ -910,8 +910,11 @@ export async function peekHandover(date: string): Promise<HandoverDocument> {
   });
 }
 
-/** Sezioni che bloccano i task con quel codice ADAM. Il nome è anche il motivo del lock. */
-const LOCKING_CATEGORIES = ["Task Annullati", "Task doppi"] as const;
+/**
+ * Sezioni che bloccano i task con quel codice ADAM. Il nome è anche il motivo del lock.
+ * "Task doppi" non è qui: lì si blocca solo il task cliccato, con la stessa chiamata del tasto blocca.
+ */
+const LOCKING_CATEGORIES = ["Task Annullati"] as const;
 
 export function adamCodeKey(value: string): string {
   const trimmed = value.trim().toLowerCase();
@@ -954,7 +957,7 @@ async function syncNoteOperativeLocks(date: string): Promise<HandoverLockSync> {
     const { pgDailyAssignmentsService } = await import("./pg-daily-assignments-service");
     return await pgDailyAssignmentsService.ensureNoteOperativeLocks(date);
   } catch (error) {
-    console.warn("Lock note operative (Task Annullati / Task doppi) non applicato", error);
+    console.warn("Lock note operative (Task Annullati) non applicato", error);
     return { lockedTaskIds: [], releasedTaskIds: [], lockedReasons: {} };
   }
 }
