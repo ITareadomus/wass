@@ -2,7 +2,7 @@ import { Fragment, createContext, useContext, useEffect, useLayoutEffect, useMem
 import { createPortal } from "react-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { apiRequest } from "@/lib/queryClient";
-import { getStoredUser } from "@/lib/auth-role";
+import { getStoredUser, getStoredUserRole, isLogisticaRole } from "@/lib/auth-role";
 import { addDays, format, startOfDay } from "date-fns";
 import { it } from "date-fns/locale";
 import { Bold, CalendarIcon, Check, ChevronDown, ChevronLeft, ChevronRight, ClipboardList, Clock, Cloud, Eraser, FileText, GripVertical, Italic, Loader2, Package, Pencil, Pin, PinOff, Plus, Star, Trash2, Underline, X } from "lucide-react";
@@ -941,9 +941,25 @@ function NoticeBoard({
     .sort((left, right) => (left.sortOrder || 0) - (right.sortOrder || 0) || (left.id ?? 0) - (right.id ?? 0));
   const [closedKeys, setClosedKeys] = useState<Set<string>>(new Set());
   const [directEditKey, setDirectEditKey] = useState<string | null>(null);
+  const [sectionOpen, setSectionOpen] = useState(true);
   if (visible.length === 0 && !editing) return null;
   return (
-    <div className="space-y-2">
+    <section className={cn("overflow-hidden rounded-xl border border-border bg-card shadow-sm", !editing && "mt-3")}>
+      <button
+        type="button"
+        data-testid="button-toggle-notices"
+        aria-expanded={sectionOpen}
+        onClick={() => setSectionOpen((value) => !value)}
+        className={cn("flex w-full items-center gap-2 bg-muted/60 px-3 py-2 text-left", sectionOpen && "border-b border-border")}
+      >
+        <ChevronDown className={cn("h-3.5 w-3.5 shrink-0 transition-transform", !sectionOpen && "-rotate-90")} />
+        <h3 className="text-sm font-semibold">Avvisi</h3>
+        <span className="ml-auto rounded-full bg-background px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground ring-1 ring-border/80">
+          {visible.length}
+        </span>
+      </button>
+      {sectionOpen ? (
+      <div className="space-y-2 p-2">
       {visible.map((notice) => {
         const open = !closedKeys.has(notice.key);
         const title = notice.title.trim() || "Avviso";
@@ -1080,7 +1096,9 @@ function NoticeBoard({
         );
       })}
       {editing ? <AddButton onClick={() => onAdd?.()}>Aggiungi avviso</AddButton> : null}
-    </div>
+      </div>
+      ) : null}
+    </section>
   );
 }
 
@@ -1920,20 +1938,32 @@ function AddButton({ children, onClick }: { children: ReactNode; onClick: () => 
   );
 }
 
-type NoteSheet = "operative" | "suspended";
+export type NoteSheet = "operative" | "suspended";
 
 export function PassaggioConsegneButton({
   workDate,
   dayApartmentCodes,
+  consultOnly = false,
+  openRequest = null,
+  className,
 }: {
   workDate: Date;
   dayApartmentCodes?: string[];
+  /** Fuori dalle pagine di assegnazione: solo lettura, sempre fluttuante, senza toccare le note fissate altrove. */
+  consultOnly?: boolean;
+  /** Solo con consultOnly: ogni nuovo oggetto apre il foglio indicato, senza passare dalla scelta. */
+  openRequest?: { sheet: NoteSheet } | null;
+  className?: string;
 }) {
   const enabled = usePassaggioConsegneEnabled();
+  const readOnly = consultOnly || isLogisticaRole(getStoredUserRole());
   const queryClient = useQueryClient();
   const openToken = useNoteOperativeOpenToken();
   const seenToken = useRef(0);
-  const open = useNoteOperativeOpen();
+  const sharedOpen = useNoteOperativeOpen();
+  const [consultOpen, setConsultOpen] = useState(false);
+  const open = consultOnly ? consultOpen : sharedOpen;
+  const setOpen = consultOnly ? setConsultOpen : setNoteOperativeOpen;
   const [sheet, setSheet] = useState<NoteSheet>("operative");
   const [pickerOpen, setPickerOpen] = useState(false);
   const dateKey = format(workDate, "yyyy-MM-dd");
@@ -1962,19 +1992,25 @@ export function PassaggioConsegneButton({
   }, [dayApartmentCodes, peek.data]);
   const showClosedAlert = !open && dayAlert;
   useEffect(() => {
-    if (!enabled || openToken === 0 || openToken === seenToken.current) return;
+    if (!enabled || consultOnly || openToken === 0 || openToken === seenToken.current) return;
     if (noteOperativeOpenDate() !== dateKey) return;
     seenToken.current = openToken;
     setSheet("operative");
     setNoteOperativeOpen(true);
-  }, [enabled, openToken, dateKey]);
+  }, [consultOnly, enabled, openToken, dateKey]);
+  useEffect(() => {
+    if (!consultOnly || !openRequest) return;
+    setSheet(openRequest.sheet);
+    setPickerOpen(false);
+    setConsultOpen(true);
+  }, [consultOnly, openRequest]);
 
   if (!enabled) return null;
 
   const chooseSheet = (next: NoteSheet) => {
     setSheet(next);
     setPickerOpen(false);
-    setNoteOperativeOpen(true);
+    setOpen(true);
   };
 
   return (
@@ -1988,6 +2024,7 @@ export function PassaggioConsegneButton({
         className={cn(
           "inline-flex h-10 w-10 items-center justify-center rounded-md border-2 bg-background text-black transition-colors hover:bg-muted dark:text-white",
           showClosedAlert ? "border-yellow-500 bg-yellow-100 text-yellow-900 dark:bg-yellow-950/50 dark:text-yellow-200" : "border-custom-blue",
+          className,
         )}
         onClick={() => setPickerOpen(true)}
       >
@@ -1999,7 +2036,7 @@ export function PassaggioConsegneButton({
           className="w-[min(760px,calc(100vw-2rem))] !max-w-[min(760px,calc(100vw-2rem))] gap-6 p-8 sm:rounded-2xl"
         >
           <DialogHeader>
-            <DialogTitle className="text-2xl">Note</DialogTitle>
+            <DialogTitle className="text-2xl">WASS Communication</DialogTitle>
             <DialogDescription className="text-base">Scegli quale registro aprire.</DialogDescription>
           </DialogHeader>
           <div className="grid gap-4 sm:grid-cols-2">
@@ -2028,7 +2065,7 @@ export function PassaggioConsegneButton({
       <PassaggioConsegneDialog
         open={open}
         onOpenChange={(next) => {
-          setNoteOperativeOpen(next);
+          setOpen(next);
           if (!next) void queryClient.invalidateQueries({ queryKey: ["/api/handover", "peek", dateKey] });
         }}
         workDate={workDate}
@@ -2036,6 +2073,9 @@ export function PassaggioConsegneButton({
         sheet={sheet}
         onSheetChange={setSheet}
         dayAlert={dayAlert}
+        readOnly={readOnly}
+        canDock={!consultOnly}
+        showNotices={!consultOnly}
       />
     </>
   );
@@ -2218,8 +2258,8 @@ function classicHandoverIsEmpty(doc: HandoverDoc): boolean {
   return !doc.categories.some((category) => category.entries.some((entry) => entryHasContent(readEntry(category, entry), entry.customerName)));
 }
 
-function suspendedHandoverIsEmpty(doc: HandoverDoc): boolean {
-  return !(doc.suspendedNotes ?? []).some(suspendedHasContent) && !(doc.notices ?? []).some(noticeHasContent);
+function suspendedHandoverIsEmpty(doc: HandoverDoc, withNotices: boolean): boolean {
+  return !(doc.suspendedNotes ?? []).some(suspendedHasContent) && !(withNotices && (doc.notices ?? []).some(noticeHasContent));
 }
 
 function groupFlow<T extends { bits: { choice: string | null } }>(_name: string, entries: T[]): T[] {
@@ -2266,9 +2306,11 @@ function SuspendedDoneCheck({
       aria-label={done ? "Segna come non fatto" : "Segna come fatto"}
       onClick={onToggle}
       className={cn(
-        "inline-flex shrink-0 items-center rounded-lg transition-colors disabled:cursor-default",
+        "inline-flex shrink-0 items-center rounded-lg transition-colors",
         large ? "h-9 gap-2 px-2" : "h-6 gap-1 px-1",
-        done && later
+        disabled
+          ? "cursor-not-allowed text-muted-foreground opacity-60"
+          : done && later
           ? "bg-muted text-muted-foreground hover:bg-muted/80"
           : done
             ? "bg-green-500/15 text-green-800 hover:bg-green-500/25 dark:text-green-200"
@@ -2279,7 +2321,9 @@ function SuspendedDoneCheck({
         className={cn(
           "inline-flex items-center justify-center border-2 shadow-sm transition-all",
           large ? "h-6 w-6 rounded-md" : "h-4 w-4 rounded-[4px]",
-          done && later
+          disabled
+            ? cn("border-muted-foreground/60 shadow-none", done ? "bg-muted-foreground/70 text-white" : "bg-muted")
+            : done && later
             ? "border-muted-foreground/50 bg-muted-foreground/70 text-white"
             : done
               ? "border-green-600 bg-green-600 text-white dark:border-green-400 dark:bg-green-500"
@@ -2644,6 +2688,7 @@ function SuspendedReadSection({
           Cerca
           <Input
             value={search}
+            data-viewer-allow=""
             placeholder="Cliente, codice ADAM, indirizzo, note…"
             className={fieldClass}
             onChange={(event) => setSearch(event.target.value)}
@@ -2654,6 +2699,7 @@ function SuspendedReadSection({
           <select
             className={cn(fieldClass, "w-full rounded-md border px-2 text-foreground")}
             value={priorityFilter}
+            data-viewer-allow=""
             onChange={(event) => setPriorityFilter(event.target.value as "all" | SuspendedPriority)}
           >
             <option value="all">Tutte</option>
@@ -2668,6 +2714,7 @@ function SuspendedReadSection({
             <select
               className={cn(fieldClass, "w-full rounded-md border px-2 text-foreground")}
               value={sortMode}
+              data-viewer-allow=""
               onChange={(event) => setSortMode(event.target.value as SuspendedSort)}
             >
               <option value="insertion">Ordine di inserimento</option>
@@ -3993,6 +4040,7 @@ function ReadSheet({
         Cerca
         <Input
           value={search}
+          data-viewer-allow=""
           placeholder="Codice ADAM, via, motivo, note…"
           className={fieldClass}
           onChange={(event) => setSearch(event.target.value)}
@@ -4499,6 +4547,9 @@ function PassaggioConsegneDialog({
   sheet,
   onSheetChange,
   dayAlert,
+  readOnly,
+  canDock,
+  showNotices,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -4507,13 +4558,18 @@ function PassaggioConsegneDialog({
   sheet: NoteSheet;
   onSheetChange: (sheet: NoteSheet) => void;
   dayAlert: boolean;
+  readOnly: boolean;
+  canDock: boolean;
+  /** Gli avvisi non servono a chi apre le note dal registro chiavi. */
+  showNotices: boolean;
 }) {
   const { toast } = useToast();
   const queryClient = useQueryClient();
-  const canEditRequestedDate = getStoredUser()?.role === "admin";
+  const canEditRequestedDate = !readOnly && getStoredUser()?.role === "admin";
   const canEditNoticeDirectly = canEditRequestedDate;
   const [date, setDate] = useState<Date>(() => startOfDay(workDate));
-  const [mode, setMode] = useState<"read" | "edit">("read");
+  const [chosenMode, setMode] = useState<"read" | "edit">("read");
+  const mode = readOnly ? "read" : chosenMode;
   const wasOpen = useRef(false);
   const [calendarOpen, setCalendarOpen] = useState(false);
   const [confirmReset, setConfirmReset] = useState(false);
@@ -4529,7 +4585,7 @@ function PassaggioConsegneDialog({
   const layout = useNoteOperativeLayout();
   const wideEnough = useNoteOperativeWideEnough();
   const dockHost = useNoteOperativeDockHost();
-  const wantsDock = open && sheet === "operative" && layout === "docked" && wideEnough;
+  const wantsDock = canDock && open && sheet === "operative" && layout === "docked" && wideEnough;
   const docked = wantsDock && dockHost != null;
   const [sheetWidth, setSheetWidth] = useState(0);
   const compactNotes = sheetWidth > 0 ? sheetWidth < 720 : docked;
@@ -4656,7 +4712,7 @@ function PassaggioConsegneDialog({
   };
 
   const writeDoc = (recipe: (current: HandoverDoc) => HandoverDoc, save: boolean) => {
-    if (!latest.current) return;
+    if (readOnly || !latest.current) return;
     const next = recipe(latest.current);
     latest.current = next;
     setDoc(next);
@@ -5116,7 +5172,7 @@ function PassaggioConsegneDialog({
   const notes = doc?.categories.filter((category) => !category.dayOnly && isGeneralNotes(category.name)) ?? [];
   const custom = doc?.categories.filter((category) => category.dayOnly) ?? [];
   const classicEmpty = doc != null && classicHandoverIsEmpty(doc);
-  const suspendedEmpty = doc != null && suspendedHandoverIsEmpty(doc);
+  const suspendedEmpty = doc != null && suspendedHandoverIsEmpty(doc, showNotices);
   const daySuspendedNotes = useMemo(() => {
     if (!doc || dateKey(date) !== dateKey(workDate)) return [];
     return matchingDaySuspendedNotes(doc.suspendedNotes ?? [], dayApartmentCodes);
@@ -5190,7 +5246,7 @@ function PassaggioConsegneDialog({
                 </div>
               </div>
               <div className="flex shrink-0 items-center gap-1">
-                {sheet === "operative" ? (
+                {sheet === "operative" && canDock ? (
                   <Button
                     type="button"
                     variant="ghost"
@@ -5255,7 +5311,7 @@ function PassaggioConsegneDialog({
               </div>
               ) : null}
               <div className="ml-auto flex shrink-0 items-center justify-end gap-2">
-                  {mode === "read" && !pageEmpty && !(sheet === "suspended" && suspendedHistoryOpen) ? (
+                  {!readOnly && mode === "read" && !pageEmpty && !(sheet === "suspended" && suspendedHistoryOpen) ? (
                     <Button
                       type="button"
                       size="icon"
@@ -5291,7 +5347,7 @@ function PassaggioConsegneDialog({
                       {sheet === "operative" ? "Note Sospese" : "Note Operative"}
                     </Button>
                   ) : null}
-                  {sheet === "operative" && !docked && !classicEmpty ? (
+                  {!readOnly && sheet === "operative" && !docked && !classicEmpty ? (
                     <Button
                       type="button"
                       size="sm"
@@ -5365,15 +5421,17 @@ function PassaggioConsegneDialog({
                   </div>
                 ) : doc && sheet === "suspended" && suspendedHistoryOpen ? (
                   <>
-                    <NoticeBoard
-                      notices={doc.notices ?? []}
-                      canEditDirectly={canEditNoticeDirectly}
-                      canChangeColor={canEditNoticeDirectly}
-                      onChange={patchNotice}
-                    />
+                    {showNotices ? (
+                      <NoticeBoard
+                        notices={doc.notices ?? []}
+                        canEditDirectly={!readOnly && canEditNoticeDirectly}
+                        canChangeColor={canEditNoticeDirectly}
+                        onChange={patchNotice}
+                      />
+                    ) : null}
                     <SuspendedReadSection
                       notes={doc.suspendedHistory ?? []}
-                      onDone={markSuspendedDone}
+                      onDone={readOnly ? undefined : markSuspendedDone}
                       history
                     />
                   </>
@@ -5385,33 +5443,37 @@ function PassaggioConsegneDialog({
                     <p className="mt-1 text-sm text-muted-foreground">
                       {sheet === "operative" ? "Non c’è ancora nulla per questa data." : "Non ci sono note sospese aperte."}
                     </p>
-                    <Button
-                      type="button"
-                      className="mt-4"
-                      onClick={() => setMode("edit")}
-                    >
-                      Compila
-                    </Button>
+                    {readOnly ? null : (
+                      <Button
+                        type="button"
+                        className="mt-4"
+                        onClick={() => setMode("edit")}
+                      >
+                        Compila
+                      </Button>
+                    )}
                   </div>
                 ) : doc && sheet === "suspended" ? (
                   <>
-                    <NoticeBoard
-                      notices={doc.notices ?? []}
-                      editing={mode === "edit"}
-                      canEditDirectly={canEditNoticeDirectly}
-                      canChangeColor={canEditNoticeDirectly}
-                      onAdd={addNotice}
-                      onChange={patchNotice}
-                      onRemove={removeNotice}
-                    />
+                    {showNotices ? (
+                      <NoticeBoard
+                        notices={doc.notices ?? []}
+                        editing={mode === "edit"}
+                        canEditDirectly={!readOnly && canEditNoticeDirectly}
+                        canChangeColor={canEditNoticeDirectly}
+                        onAdd={addNotice}
+                        onChange={patchNotice}
+                        onRemove={removeNotice}
+                      />
+                    ) : null}
                     <SuspendedReadSection
                       notes={doc.suspendedNotes ?? []}
-                      onDone={markSuspendedDone}
+                      onDone={readOnly ? undefined : markSuspendedDone}
                       editing={mode === "edit"}
                       onAdd={addSuspendedNote}
                       onChange={patchSuspendedNote}
                       onRemove={removeSuspendedNote}
-                      onReorder={reorderSuspendedNotes}
+                      onReorder={readOnly ? undefined : reorderSuspendedNotes}
                       canEditRequestedDate={canEditRequestedDate}
                     />
                   </>
@@ -5419,7 +5481,7 @@ function PassaggioConsegneDialog({
                   <ReadSheet
                     doc={doc}
                     daySuspendedNotes={daySuspendedNotes}
-                    onSuspendedDone={markSuspendedDone}
+                    onSuspendedDone={readOnly ? undefined : markSuspendedDone}
                   />
                 ) : doc ? (
                   <>

@@ -4,6 +4,10 @@ import { addDays, format, parseISO } from "date-fns";
 import { it } from "date-fns/locale";
 import { Calendar, Check, ChevronLeft, ChevronRight, KeyRound, Loader2, RefreshCw, Search, TriangleAlert, Undo2 } from "lucide-react";
 import { DriverMark } from "@/components/key-driver-mark";
+import { KeyNotesBadge, KeyNotesDialog } from "@/components/key-registry-notes";
+import { PassaggioConsegneButton, type NoteSheet } from "@/components/passaggio-consegne-dialog";
+import { noteOperativeHits, type NoteOperativeHit, type NoteOperativeDoc } from "@/lib/note-operative-matches";
+import { usePassaggioConsegneEnabled } from "@/lib/passaggio-consegne-enabled";
 import { Link } from "wouter";
 import { StructureAccessKeyButtons } from "@/components/structure-access-key-type";
 import { Button } from "@/components/ui/button";
@@ -87,6 +91,7 @@ function cleanerTitle(cleaner: CleanerRow): string {
 
 /** Stesso intervallo del polling automatico con la giornata operativa avviata. */
 const REGISTRY_POLL_MS = 15_000;
+const NOTES_POLL_MS = 60_000;
 
 const STATUS_LABEL: Record<KeyHandoverStatus, string> = {
   warehouse: "In magazzino",
@@ -785,6 +790,41 @@ export default function KeyRegistry() {
   };
 
   const payload = registryQuery.data;
+  const notesDate = useMemo(() => parseISO(date), [date]);
+  const notesCodes = useMemo(
+    () => (payload?.cleaners ?? []).flatMap((cleaner) => cleaner.apartments.map((apartment) => apartment.logisticCode)),
+    [payload]
+  );
+  const notesEnabled = usePassaggioConsegneEnabled();
+  const notesQuery = useQuery<NoteOperativeDoc>({
+    queryKey: ["/api/handover", "peek", date],
+    enabled: notesEnabled,
+    staleTime: REGISTRY_POLL_MS,
+    refetchInterval: NOTES_POLL_MS,
+    refetchIntervalInBackground: false,
+    queryFn: async () => {
+      const response = await apiRequest("GET", `/api/handover?date=${encodeURIComponent(date)}&peek=1`);
+      return response.json();
+    },
+  });
+  const notesByCode = useMemo(() => {
+    const map = new Map<string, NoteOperativeHit[]>();
+    if (!notesEnabled) return map;
+    for (const code of notesCodes) {
+      if (map.has(code)) continue;
+      const hits = noteOperativeHits(notesQuery.data, code, { full: true });
+      if (hits.length > 0) map.set(code, hits);
+    }
+    return map;
+  }, [notesCodes, notesEnabled, notesQuery.data]);
+  const [notesCode, setNotesCode] = useState("");
+  const [notesOpen, setNotesOpen] = useState(false);
+  const [notesRequest, setNotesRequest] = useState<{ sheet: NoteSheet } | null>(null);
+  const shownNotes = notesByCode.get(notesCode) ?? [];
+  const showNotes = (code: string) => {
+    setNotesCode(code);
+    setNotesOpen(true);
+  };
   const returnCleaner = (payload?.cleaners ?? []).find((cleaner) => cleaner.cleanerId === returnCleanerId) ?? null;
   const returnKeys = returnCleaner?.apartments.filter(isOutWithCleaner) ?? [];
   const heldBeforeKeys = [...(returnCleaner?.heldBefore ?? [])].sort((a, b) => a.workDate.localeCompare(b.workDate));
@@ -898,6 +938,13 @@ export default function KeyRegistry() {
               >
                 Chiavi smarrite
               </Link>
+              <PassaggioConsegneButton
+                workDate={notesDate}
+                dayApartmentCodes={notesCodes}
+                consultOnly
+                openRequest={notesRequest}
+                className="h-12 w-12 shrink-0 border-purple-600 bg-background text-purple-700 hover:bg-purple-50 dark:bg-background dark:text-purple-300 dark:hover:bg-purple-950/40"
+              />
               <Button
                 type="button"
                 variant="outline"
@@ -1214,6 +1261,9 @@ export default function KeyRegistry() {
                                 ) : null}
                               </span>
                             </div>
+                            {notesByCode.has(apartment.logisticCode) ? (
+                              <KeyNotesBadge logisticCode={apartment.logisticCode} onOpen={() => showNotes(apartment.logisticCode)} />
+                            ) : null}
                             <StructureAccessKeyButtons
                               bundles={apartment.keyBundles ?? []}
                               size="md"
@@ -1361,6 +1411,9 @@ export default function KeyRegistry() {
                               Ripristina
                             </button>
                           ) : null}
+                          {notesByCode.has(apartment.logisticCode) ? (
+                            <KeyNotesBadge logisticCode={apartment.logisticCode} onOpen={() => showNotes(apartment.logisticCode)} />
+                          ) : null}
                           <StructureAccessKeyButtons
                             bundles={apartment.keyBundles ?? []}
                             size="md"
@@ -1381,6 +1434,18 @@ export default function KeyRegistry() {
           </div>
         )}
       </div>
+      <KeyNotesDialog
+        open={notesOpen && shownNotes.length > 0}
+        logisticCode={notesCode}
+        hits={shownNotes}
+        onOpenChange={(open) => {
+          if (!open) setNotesOpen(false);
+        }}
+        onOpenSheet={(sheet) => {
+          setNotesOpen(false);
+          setNotesRequest({ sheet });
+        }}
+      />
       <Dialog
         open={returnCleanerId !== null && (returnKeys.length > 0 || heldBeforeKeys.length > 0)}
         onOpenChange={(open) => {

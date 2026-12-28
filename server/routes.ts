@@ -3060,6 +3060,22 @@ export async function registerRoutes(app: Express): Promise<Server> {
     return { status, body: { error: status >= 500 ? fallback : error?.message || fallback } };
   };
 
+  /** L'account logistica consulta le note operative e sospese, non le modifica. */
+  app.use("/api/handover", async (req, res, next) => {
+    if (req.method === "GET" || req.method === "HEAD") return next();
+    try {
+      const { lookupAccountAccess } = await import("./services/account-access");
+      const access = await lookupAccountAccess(String(req.get("x-wass-username") || ""));
+      if (String(access?.role || "").toLowerCase() === "logistica") {
+        return res.status(403).json({ error: "Con l'account Logistica le note si possono solo consultare" });
+      }
+      next();
+    } catch (error: any) {
+      const { status, body } = handoverError(error, "Impossibile verificare l'account");
+      res.status(status).json(body);
+    }
+  });
+
   app.get("/api/handover", async (req, res) => {
     try {
       const { isWorkDate, loadHandover, peekHandover } = await import("./services/handover");

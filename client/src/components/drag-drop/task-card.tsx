@@ -58,6 +58,7 @@ import {
 } from "@/lib/stale-intervention-alert";
 import { noteOperativeHits, type NoteOperativeDoc } from "@/lib/note-operative-matches";
 import { requestOpenNoteOperative } from "@/lib/note-operative-open";
+import { getStoredUser, getStoredUserRole, isLogisticaRole } from "@/lib/auth-role";
 import { StructureAccessKeyTypeField } from "@/components/structure-access-key-type";
 import {
   DIALOG_SECTION_CORNER_BADGE_WRAP_CLASS,
@@ -737,6 +738,7 @@ export default function TaskCard({
   const noteOperativeOn =
     usePassaggioConsegneEnabled() &&
     (typeof window === "undefined" || !window.location.pathname.includes("/alg-test"));
+  const noteOperativeReadOnly = isLogisticaRole(getStoredUserRole());
   const noteDoc = useQuery<NoteOperativeDoc>({
     queryKey: ["/api/handover", "peek", effectiveWorkDate],
     enabled: noteOperativeOn && Boolean(effectiveWorkDate),
@@ -1473,7 +1475,7 @@ const valueFieldClass = (editable: boolean, manual: boolean) =>
     try {
       const response = await fetch("/api/handover/quick-entry", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", "x-wass-username": getStoredUser()?.username ?? "" },
         body: JSON.stringify({
           date: effectiveWorkDate,
           categoryId,
@@ -4251,7 +4253,7 @@ const valueFieldClass = (editable: boolean, manual: boolean) =>
                     }}
                     onContextMenu={(event) => {
                       // La giornata operativa iniziata blocca i movimenti, non l'inserimento rapido nelle note.
-                      if (!noteOperativeOn || isDragging || !noteCode) return;
+                      if (!noteOperativeOn || noteOperativeReadOnly || isDragging || !noteCode) return;
                       event.preventDefault();
                       event.stopPropagation();
                       setNoteMenu({ x: event.clientX, y: event.clientY });

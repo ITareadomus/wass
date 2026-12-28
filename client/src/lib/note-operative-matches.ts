@@ -28,7 +28,7 @@ type Field = {
 type Entry = {
   customerName?: string;
   values?: Record<string, string>;
-  materials?: Array<{ fieldId: number; name: string; quantity: number }>;
+  materials?: Array<{ fieldId: number; packageId?: number | null; name: string; quantity: number }>;
 };
 
 type Category = {
@@ -46,12 +46,15 @@ export type NoteOperativeSuspendedNote = {
   customerName?: string;
   notes?: string;
   requestedDate?: string;
+  priority?: string;
+  pinned?: boolean;
   done?: boolean;
 };
 
 export type NoteOperativeDoc = {
   categories?: Category[];
   suspendedNotes?: NoteOperativeSuspendedNote[];
+  packages?: Array<{ id: number; name: string; items?: Array<{ name: string; quantity: number }> }>;
 };
 
 function codeKey(value: string): string {
@@ -77,7 +80,36 @@ function fieldVisible(field: Field, entry: Entry, fields: Field[]): boolean {
   return String(selected.id) === String(field.visibleWhenOptionId);
 }
 
-function entryView(category: Category, entry: Entry): { code: string; view: NoteOperativeEntryView } {
+function materialLabel(line: { packageId?: number | null; name: string; quantity: number }, packages: NoteOperativeDoc["packages"]): string {
+  const label = countLabel(line.name, line.quantity);
+  const pack = line.packageId != null ? packages?.find((item) => item.id === line.packageId) : undefined;
+  const items = (pack?.items ?? []).map((item) => countLabel(item.name, item.quantity));
+  return items.length > 0 ? `${label} (${items.join(", ")})` : label;
+}
+
+function countLabel(name: string, quantity: number): string {
+  return quantity > 1 ? `${name.trim()} × ${quantity}` : name.trim();
+}
+
+/** Campi della sospesa che nel dialog del task non servono: indirizzo, priorità (se impostata) e data richiesta. */
+function suspendedExtras(note: NoteOperativeSuspendedNote): Pick<NoteOperativeEntryView, "street" | "reasons"> {
+  const priority = note.priority === "urgente" ? "Urgente" : note.priority === "importante" ? "Importante" : "";
+  const [year, month, day] = String(note.requestedDate ?? "").slice(0, 10).split("-");
+  return {
+    street: String(note.addressClient ?? "").trim() || null,
+    reasons: [
+      { label: "Cliente", text: String(note.customerName ?? "").trim() },
+      { label: "Priorità", text: priority },
+      { label: "Richiesta", text: year && month && day ? `${day}/${month}/${year}` : "" },
+    ].filter((reason) => reason.text),
+  };
+}
+
+function entryView(
+  category: Category,
+  entry: Entry,
+  packages?: NoteOperativeDoc["packages"],
+): { code: string; view: NoteOperativeEntryView } {
   const fields = category.fields ?? [];
   const visible = fields.filter((field) => fieldVisible(field, entry, fields));
   const codeField = visible.find((field) => field.kind === "adam_code");
@@ -96,7 +128,7 @@ function entryView(category: Category, entry: Entry): { code: string; view: Note
       view.materials.push(
         ...(entry.materials ?? [])
           .filter((line) => line.fieldId === field.id && line.quantity > 0 && line.name.trim())
-          .map((line) => (line.quantity > 1 ? `${line.name.trim()} × ${line.quantity}` : line.name.trim())),
+          .map((line) => materialLabel(line, packages)),
       );
       continue;
     }
@@ -127,7 +159,12 @@ function entryView(category: Category, entry: Entry): { code: string; view: Note
   return { code: codeField ? textOf(entry, codeField.id) : "", view };
 }
 
-export function noteOperativeHits(doc: NoteOperativeDoc | null | undefined, logisticCode: string): NoteOperativeHit[] {
+/** Con `full` aggiunge ciò che il dialog del task non mostra: dati della sospesa e contenuto dei pacchetti. */
+export function noteOperativeHits(
+  doc: NoteOperativeDoc | null | undefined,
+  logisticCode: string,
+  { full = false }: { full?: boolean } = {},
+): NoteOperativeHit[] {
   const wanted = codeKey(logisticCode);
   if (!wanted || !doc) return [];
   const hits: NoteOperativeHit[] = [];
@@ -146,6 +183,7 @@ export function noteOperativeHits(doc: NoteOperativeDoc | null | undefined, logi
       reasons: [],
       materials: [],
       notes: notes ? [notes] : [],
+      ...(full ? suspendedExtras(note) : {}),
     });
   }
   if (suspended.length) {
@@ -155,7 +193,7 @@ export function noteOperativeHits(doc: NoteOperativeDoc | null | undefined, logi
   for (const category of doc.categories) {
     const entries: NoteOperativeEntryView[] = [];
     for (const entry of category.entries ?? []) {
-      const read = entryView(category, entry);
+      const read = entryView(category, entry, full ? doc.packages : undefined);
       if (!read.code || codeKey(read.code) !== wanted) continue;
       const customer = String(entry.customerName ?? "").trim();
       entries.push(
