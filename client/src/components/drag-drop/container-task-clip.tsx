@@ -73,18 +73,18 @@ export function ContainerTaskClip({ children, className }: ContainerTaskClipProp
     >
       <div
         ref={clipRef}
-        // Symmetric gutter (margin cancels padding) so corner badges at -top/-left/-right
+        // Symmetric gutter (margin cancels padding) so corner badges and the card outline
         // are not clipped by overflow-hidden, without shifting the card in the layout.
         // When clipped, skip -mr-2 so the card does not cover the chevron slot.
         className={cn(
-          "relative -ml-2 -mt-2 overflow-hidden pl-2 pr-2 pt-2",
+          "relative -ml-2 -my-2 overflow-hidden pl-2 pr-2 py-2",
           isClipped ? "min-w-0 max-w-full flex-1" : "-mr-2"
         )}
       >
         {children}
         {isClipped && (
           <div
-            className="pointer-events-none absolute top-2 right-0 bottom-0 w-4 bg-gradient-to-l from-custom-blue-light to-transparent"
+            className="pointer-events-none absolute top-2 right-0 bottom-2 w-4 bg-gradient-to-l from-custom-blue-light to-transparent"
             aria-hidden
           />
         )}

@@ -50,6 +50,12 @@ import { NoteOperativeTaskPanel } from "@/components/note-operative-task-panel";
 import { SequenceSummaryViolationIndicator } from "@/components/sequence-summary-violation-indicator";
 import { ignoreTriadeMismatch, useTriadeMismatchIgnored } from "@/lib/triade-mismatch-ignore";
 import { usePassaggioConsegneEnabled } from "@/lib/passaggio-consegne-enabled";
+import {
+  isStaleIntervention,
+  markStaleInterventionOpened,
+  useDayLastInterventions,
+  useStaleInterventionOpened,
+} from "@/lib/stale-intervention-alert";
 import { noteOperativeHits, type NoteOperativeDoc } from "@/lib/note-operative-matches";
 import { requestOpenNoteOperative } from "@/lib/note-operative-open";
 import { StructureAccessKeyTypeField } from "@/components/structure-access-key-type";
@@ -1602,6 +1608,20 @@ const valueFieldClass = (editable: boolean, manual: boolean) =>
       written: "",
     };
   })();
+  // Avviso "15 giorni o più dall'ultimo intervento": solo container housekeeping, mai in timeline.
+  const staleAlertOn = operationsScope === "housekeeping" && !isInTimeline;
+  const dayLastInterventions = useDayLastInterventions(effectiveWorkDate, staleAlertOn);
+  const isStaleCard = staleAlertOn && isStaleIntervention(dayLastInterventions?.[noteCode], effectiveWorkDate);
+  const staleCardOpened = useStaleInterventionOpened(
+    effectiveWorkDate,
+    String((task as any).task_id ?? (task as any).id ?? ""),
+  );
+  const isStaleDialogTask =
+    staleAlertOn && isStaleIntervention(lastInterventionQuery.data?.lastIntervention, effectiveWorkDate);
+  useEffect(() => {
+    // Vale anche per i task raggiunti con le frecce dentro il dialog.
+    if (isModalOpen && isStaleDialogTask) markStaleInterventionOpened(effectiveWorkDate, String(dialogTaskIdRaw ?? ""));
+  }, [isModalOpen, isStaleDialogTask, effectiveWorkDate, dialogTaskIdRaw]);
   const lastWorkedDisplay = (() => {
     if (dialogLastWorkedCleanerId == null) return { label: "—", written: "" };
     if (lastInterventionQuery.isLoading) return { label: "…", written: "" };
@@ -3918,7 +3938,7 @@ const valueFieldClass = (editable: boolean, manual: boolean) =>
                 <Input
                   value={lastInterventionDisplay.label}
                   readOnly
-                  className={copyableInputClass}
+                  className={cn(copyableInputClass, isStaleDialogTask && "stale-intervention-field-blink")}
                   tabIndex={-1}
                   title={lastInterventionDisplay.written ? `Clicca per copiare · ${lastInterventionDisplay.written}` : "Clicca per copiare"}
                   onFocus={(e) => e.currentTarget.blur()}
@@ -4189,6 +4209,12 @@ const valueFieldClass = (editable: boolean, manual: boolean) =>
                       isOverdue && timelineViolationVisible && "task-violation-outline",
                       latestExecution && "task-latest-execution-outline",
                       showTriadeBorder && "task-triade-mismatch-outline",
+                      isStaleCard &&
+                        !isMapFiltered &&
+                        !isHighlighted &&
+                        (staleCardOpened || isDragging || (isSelected && isMultiSelectMode)
+                          ? "task-stale-intervention-outline"
+                          : "task-stale-intervention-blink"),
                       isInTimeline &&
                         executionColorsEnabled &&
                         housekeepingWorkProgress &&

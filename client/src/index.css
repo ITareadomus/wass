@@ -197,6 +197,59 @@
   outline-color: rgba(250, 204, 21, 0.9);
 }
 
+/* Container: 15 giorni o più dall'ultimo intervento. Lampeggia finché non si apre il task, poi resta il contorno. */
+@keyframes stale-intervention-pulse {
+  0%, 100% {
+    outline-color: rgba(217, 70, 239, 0.35);
+    box-shadow: 0 0 0 0 rgba(217, 70, 239, 0);
+  }
+  50% {
+    outline-color: rgb(217, 70, 239);
+    box-shadow: 0 0 10px 3px rgba(217, 70, 239, 0.75);
+  }
+}
+
+.task-stale-intervention-outline,
+.task-stale-intervention-blink {
+  outline: 1.5px solid rgba(192, 38, 211, 0.8);
+  outline-offset: 1px;
+}
+
+.dark .task-stale-intervention-outline,
+.dark .task-stale-intervention-blink {
+  outline-color: rgba(232, 121, 249, 0.85);
+}
+
+.task-stale-intervention-blink {
+  outline-width: 2px;
+  animation: stale-intervention-pulse 1s ease-in-out infinite;
+}
+
+@keyframes stale-intervention-field {
+  0%, 100% {
+    background-color: rgba(217, 70, 239, 0.08);
+    box-shadow: 0 0 0 1.5px rgba(217, 70, 239, 0.4);
+  }
+  50% {
+    background-color: rgba(217, 70, 239, 0.4);
+    box-shadow: 0 0 0 2px rgb(217, 70, 239);
+  }
+}
+
+input.stale-intervention-field-blink {
+  padding-left: 0.5rem;
+  padding-right: 0.5rem;
+  font-weight: 600;
+  animation: stale-intervention-field 1s ease-in-out infinite;
+}
+
+@media print {
+  .task-stale-intervention-blink,
+  input.stale-intervention-field-blink {
+    animation: none;
+  }
+}
+
 /* Ruolo viewer: i pulsanti di modifica restano visibili ma non si usano. */
 html[data-viewer="1"] button:not([data-viewer-allow]),
 html[data-viewer="1"] [role="button"]:not([data-viewer-allow]):not(:has([data-dnd-task-card-surface="true"])),

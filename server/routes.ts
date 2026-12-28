@@ -2916,6 +2916,19 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
+  // Ultimo intervento di tutti i codici ADAM della giornata: serve all'avviso sulle card dei container.
+  app.get("/api/day-last-interventions", async (req, res) => {
+    try {
+      const date = String(req.query.date ?? "").trim();
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return res.status(400).json({ error: "date must be YYYY-MM-DD" });
+      const { listDayLastInterventions } = await import("./services/structure-last-intervention");
+      res.json({ lastInterventions: await listDayLastInterventions(date) });
+    } catch (error: any) {
+      console.error("Errore GET /api/day-last-interventions:", error);
+      res.status(500).json({ error: "Impossibile leggere gli ultimi interventi della giornata" });
+    }
+  });
+
   // Ultimo intervento completato su un codice ADAM, prima della data di lavoro.
   app.get("/api/structure-last-intervention", async (req, res) => {
     let connection: mysql.Connection | null = null;
